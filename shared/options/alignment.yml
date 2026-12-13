@@ -8,8 +8,15 @@ options:
         required: false
         default: null
         description: "bandwidth for chaining and base alignment, same as minimap2 -r [platform default]"
-    force-alignment:
+    min-sv-len:
         order: 2
+        short: B
+        type: integer
+        required: false
+        default: 0
+        description: "split CIGAR strings at indels >= min-sv-len (0 disables splitting)"
+    force-alignment:
+        order: 3
         short: F
         type: boolean
         required: false

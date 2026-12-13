@@ -1,0 +1,109 @@
+---
+pipeline:
+    name: compress
+    description: "Perform more aggressive merging of variants to suppress false singletons"
+    version: v0.0.1
+actions:
+    _global:
+        environment: hf3Main
+        condaFamilies:
+            - base
+            - main
+        optionFamilies:
+            - library-properties
+            - genome
+            - restriction-enzyme
+    SVs:
+        order: 1
+        optionFamilies:
+            - localization
+            - targets
+            - compress_SV
+        resources:
+            required:
+                total-ram: 8G
+            recommended: 
+                n-cpu: 4 
+                ram-per-cpu: 2G
+        job-manager:
+            recommended:
+                time-limit: 1:00:00
+        description: "aggressively merge SVs to suppress false singletons"
+package:
+    SVs: # the pipeline action after which a data package should assembled
+        uploadType: hf3AnalyzeSVs # a signal to the Stage 2 framework regarding the package contents
+        files:
+            samplesFile:
+                type: txt
+                file: $SV_SAMPLES_FILE
+            chromsFile:
+                type: txt
+                file: $ANALYSIS_CHROMS_FILE
+            targetsBed:
+                type: bed
+                file: $TARGETS_BED
+            genesBed:
+                type: bed
+                file: $GENES_BED
+            exclusionsBed:
+                type: bed
+                file: $GENOME_EXCLUSIONS_BED
+            filteringSitesBgz:
+                type: txt.bgz
+                file: $FILTERING_SITES_FILE
+            filteringSitesTbi:
+                type: txt.bgz.tbi
+                file: $FILTERING_SITES_FILE.tbi
+            filteredInsertSizes:
+                type: txt
+                file: $FILTERED_INSERT_SIZES_FILE
+            filteredStemLengths:
+                type: txt
+                file: $FILTERED_STEM_LENGTHS_FILE
+            svAlignmentsBgz:
+                type: txt.bgz
+                file: $SV_ALIGNMENTS_FILE
+                maxSize: 250M
+            svAlignmentsTbi:
+                type: txt.bgz.tbi
+                file: $SV_ALIGNMENTS_FILE.tbi
+                maxSize: 250M
+            svCoverageBgz:
+                type: txt.bgz
+                file: $SV_COVERAGE_FILE
+                maxSize: 250M
+            svCoverageTbi:
+                type: txt.bgz.tbi
+                file: $SV_COVERAGE_FILE.tbi
+                maxSize: 250M
+            svReadPaths:
+                type: txt.bgz
+                file: $SV_READ_PATHS_FILE
+                maxSize: 250M
+            svReadPathsTbi:
+                type: txt.bgz.tbi
+                file: $SV_READ_PATHS_FILE.tbi
+                maxSize: 250M
+            svJunctions1Bgz:
+                type: txt.bgz
+                file: $SV_COMPRESSED_JUNCTIONS_FILE_1
+            svJunctions1Tbi:
+                type: txt.bgz.tbi
+                file: $SV_COMPRESSED_JUNCTIONS_FILE_1.tbi
+            svJunctions2Bgz:
+                type: txt.bgz
+                file: $SV_COMPRESSED_JUNCTIONS_FILE_2
+            svJunctions2Tbi:
+                type: txt.bgz.tbi
+                file: $SV_COMPRESSED_JUNCTIONS_FILE_2.tbi
+            # genomeTally:
+            #     type: txt
+            #     file: $GENOME_TALLY_FILE
+            # junctionTally:
+            #     type: txt
+            #     file: $JUNCTION_TALLY_FILE
+# container:
+#     supported: false    # set to true if you maintain a container registry for this pipeline [false]
+#     registry:  ghcr.io  # domain name of your OCI-compatible, oras-accessible, container registry [ghcr.io]
+#     owner:     wilsontelab # REQUIRED: the name of the owner, e.g., user or organization, at 'registry'
+#     installer: apt-get  # the installer program used by the container OS, typically apt-get or yum [apt-get]

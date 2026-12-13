@@ -5,6 +5,7 @@
 //!     - reject Sniffles2 symbolic INV records (INV junctions are in BND records)
 //!     - reject SVs that are too close to chrom ends
 //!     - reject SVs that are too small
+//!     - reject SVs in simple repeats, if requested
 //!     - collect all unique QNAMEs that supported any passing junction
 //!     - collect SEQ for those reads from the BAM file that generated the VCF
 //!     - for each junction, assemble its reference sequence, i.e., scaffold, from VCF data
@@ -29,6 +30,7 @@ use mdi::pub_key_constants;
 use mdi::workflow::{Workflow, Config, Counters};
 use mini_consensus::{Resolver, ResolverConfig};
 use crate::benchmark::*;
+use crate::junctions::*;
 
 // constants for environment variable, config, and counter keys, etc.
 const TOOL: &str = "digest_sv_alleles";
@@ -41,6 +43,11 @@ pub_key_constants!(
     TRUTHSET_ALGORITHM
     RESTRICTION_ENZYMES
     MIN_SV_LEN
+    SUPPRESS_SIMPLE_REPEATS
+    MIN_SIMPLE_REPEAT_LEN
+    SIMPLE_REPEAT_PADDING
+    GENOME_REPEAT_MASKER_BED
+    GENOME_SIMPLE_REPEAT_BED
     // counter keys
     N_INPUT_SV_RECORDS
     N_OUTPUT_JXN_RECORDS
@@ -57,6 +64,7 @@ struct DigestionTool {
     scfs: Vec<Vec<u8>>,
     seqs: FxHashMap<Vec<u8>, Vec<u8>>,
     res:  Vec<ReSite>,
+    simple_repeats: SimpleRepeats,
 }
 
 // function called by hf3_tools main()
@@ -64,13 +72,16 @@ pub fn main() -> Result<(), Box<dyn Error>> {
 
     // get config from environment variables
     let mut cfg = Config::new();
+    cfg.set_bool_env(  &[SUPPRESS_SIMPLE_REPEATS]);
     cfg.set_string_env(&[
         GENOME_FASTA, BENCHMARK_BAM, 
         TRUTHSET_VCF, TRUTHSET_ALGORITHM,
-        RESTRICTION_ENZYMES
+        RESTRICTION_ENZYMES,
+        GENOME_REPEAT_MASKER_BED, GENOME_SIMPLE_REPEAT_BED,
     ]);
     cfg.set_usize_env( &[N_CPU, MIN_SV_LEN]);
-
+    cfg.set_u32_env(   &[MIN_SIMPLE_REPEAT_LEN, SIMPLE_REPEAT_PADDING]);
+    
     // initialize counters
     let ctrs = Counters::new(TOOL, &[
         (N_INPUT_SV_RECORDS,   "number of input SV records in VCF"),
@@ -81,6 +92,15 @@ pub fn main() -> Result<(), Box<dyn Error>> {
     // initialize the tool
     let mut w = Workflow::new(TOOL, cfg, ctrs);
     w.log.initializing();
+
+    // build the required simple repeat excluder
+    let simple_repeats = SimpleRepeats::new(
+        *w.cfg.get_bool( SUPPRESS_SIMPLE_REPEATS),
+         w.cfg.get_string(GENOME_REPEAT_MASKER_BED),
+          w.cfg.get_string(GENOME_SIMPLE_REPEAT_BED),
+          *w.cfg.get_u32( MIN_SIMPLE_REPEAT_LEN),
+          *w.cfg.get_u32(SIMPLE_REPEAT_PADDING)
+    );
 
     // create the digestion tool
     let mut tool = DigestionTool {
@@ -94,6 +114,7 @@ pub fn main() -> Result<(), Box<dyn Error>> {
             let re: Vec<_> = re.split(':').collect();
             ReSite::from_re_name(re[0], Some(re[1]))
         }).collect(),
+        simple_repeats,
     };
     
     // execute the workflow
@@ -152,15 +173,23 @@ fn scan_vcf (w: &mut Workflow, tool: &mut DigestionTool) -> Result<bcf::Writer, 
 
         // skip SVs that are too small
         let sv_len = if chrom_1 == chrom_2 {
-            (pos1_2 as i32 - pos1_1 as i32).unsigned_abs()
+            // (pos1_2 as i32 - pos1_1 as i32).unsigned_abs()
+            get_vcf_sv_len(&jxn)?.unsigned_abs()
         } else {
             999_999_999
         };
-        let min_sv_len: u32 = match sv_type_str {
-            "INV" | "BND" => SCAFFOLD_FLANK_LEN as u32, // ensure that scaffolds don't cross both INV junctions
-            _ => tool.min_sv_len
-        };
-        if sv_len < min_sv_len { continue } 
+        // let min_sv_len: u32 = match sv_type_str {
+        //     "INV" | "BND" => SCAFFOLD_FLANK_LEN as u32, // ensure that scaffolds don't cross both INV junctions
+        //     _ => tool.min_sv_len
+        // };
+        // if sv_len < min_sv_len { continue } 
+        if sv_len < tool.min_sv_len { continue } 
+
+        // skip SVs with breakpoints in simple repeats
+        if tool.simple_repeats.is_simple_repeat(
+            &chrom_1, pos1_1, 
+            &chrom_2, pos1_2, 
+        ) { continue }
 
         // collect information required to collect SEQs and build consensus for site analysis
         let Some(qnames) = get_vcf_qnames(&jxn)? else { continue }; 

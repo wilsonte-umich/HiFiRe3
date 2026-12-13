@@ -1,0 +1,17 @@
+---
+# options that determine the behavior of benchmarking algorithms
+options:
+    breakpoint-tolerance:
+        order: 1
+        short: null
+        type: integer
+        required: false
+        default: 1000
+        description: "junction breakpoints within this bp distance are grouped together; scale to read length"
+    overlap-tolerance:
+        order: 2
+        short: null
+        type: integer
+        required: false
+        default: 5
+        description: "grouped SVs are considered overlapping if their ends are separated by at most this distance"

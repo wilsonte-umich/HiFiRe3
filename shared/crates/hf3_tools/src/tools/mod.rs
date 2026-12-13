@@ -20,10 +20,12 @@ pub mod analyze_inserts;     // applied to all alignments after site localizatio
 pub mod split_bam_by_chrom_sv; // create temporary chrom-level BAM files
 pub mod analyze_svs;           // analyze chrom-level BAM files then aggregate SV data
 pub mod merge_svs;             // combine final junctions files across different library types
+pub mod compress_svs;          // aggressively merge SVs to suppress false singletons
 
 // structural variant benchmarking
-pub mod digest_sv_alleles;     // digest allelic consensus sequences to determine RE fragment sizes
-pub mod compare_sv_calls;      // run SV benchmark comparison
+pub mod split_alignments;  // split alignments at large CIGAR indels into supplemental alignments
+pub mod digest_sv_alleles; // digest allelic consensus sequences to determine RE fragment sizes
+pub mod compare_sv_calls;  // run SV benchmark comparison
 
 // single-nucleotide variant/indel analysis
 pub mod split_bam_by_chrom_snv; // create temporary chrom-level BAM files for SNV/indel analysis

@@ -40,6 +40,7 @@ mod grouping;
 mod deduplication;
 mod samples;
 mod vcf;
+mod simple_repeat;
 
 // re-exports
 pub use flag::*;
@@ -48,6 +49,7 @@ pub use read_path::*;
 pub use alignment::*;
 pub use grouping::*;
 pub use samples::*;
+pub use simple_repeat::*;
 
 // dependencies
 use crossbeam::channel::Sender;
@@ -86,7 +88,7 @@ pub struct JunctionAnalysisTool {
 
 /// The JunctionChromWorker tool collects structs and methods 
 /// for SV analysis while processing a single chromosome.
-pub struct JunctionChromWorker <'a, 'b>{
+pub struct JunctionChromWorker <'a, 'b, 'c>{
 
     // global configuration parameters
     pub expecting_endpoint_re_sites: bool,
@@ -95,11 +97,14 @@ pub struct JunctionChromWorker <'a, 'b>{
     pub chroms: &'a Chroms, // HiFiRe3 ordered chroms
     pub header: HeaderView, // BAM header contigs
 
+    // simple repeat exclusion
+    pub simple_repeats: &'b SimpleRepeats,
+
     // structures for aggregating over all reads
     pub first_alns: Vec<AlignmentSegment>,
 
     // result channel
-    pub tx_data: &'b Sender<ChromWorkerData>,
+    pub tx_data: &'c Sender<ChromWorkerData>,
 }
 
 // ChromWorkerData enum allows difference types of data to be

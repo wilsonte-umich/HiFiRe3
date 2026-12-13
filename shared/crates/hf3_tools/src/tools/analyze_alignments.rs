@@ -1,7 +1,8 @@
 //  actions:
 //    prepare read alignments for variant analysis, performing steps that don't require RE site data
+//      split long-reads at long CIGAR indels into supplemental alns when min_sv_len > 0
 //      remove unneeded alignment tags
-//      calculate the number of reference and read bases in each alignment
+//      calculate the number of reference and read bases in each final alignment
 //      split unmerged read pairs for downstream processing as single-end reads
 //         suffix QNAME with /1 or /2 to make reads unique for independent processing
 //      order alignments across each read from 5' to 3'
@@ -52,12 +53,12 @@ mod traversal_delta;
 mod chimeric_read_splitter;
 mod endpoint_extraction;
 
-// dependencies
+// imports
 use std::error::Error;
 use mdi::pub_key_constants;
 use mdi::workflow::{Workflow, Config, Counters};
 use mdi::RecordStreamer;
-use genomex::sam::{SamRecord, flag};
+use genomex::sam::{SamRecord, flag, LargeIndelSplitter};
 use genomex::genome::{Chroms, TargetRegions};
 use genomex::sam::nullable::*;
 use crate::formats::hf3_tags::*;
@@ -70,12 +71,13 @@ use endpoint_extraction::{Endpoints, N_ENDS, N_HIGH_QUAL, N_ENDPOINTS};
 // Tool structure, for passing data workers to record processing functions.
 struct Tool {
     chroms: Chroms,
-    targets:       TargetRegions,
-    aln_failure:   AlnFailure,
-    traversal:     Traversal,
-    splitter:      ChimeraSplitter,
-    endpoints:     Endpoints,
-    incoming_tags: Vec<&'static str>,
+    targets:        TargetRegions,
+    aln_failure:    AlnFailure,
+    traversal:      Traversal,
+    indel_splitter: LargeIndelSplitter,
+    splitter:       ChimeraSplitter,
+    endpoints:      Endpoints,
+    incoming_tags:  Vec<&'static str>,
     has_base_accuracy:  bool,
     is_error_corrected: bool,
 }
@@ -85,20 +87,26 @@ const TOOL: &str = "analyze_alignments";
 pub_key_constants!(
     // from environment variables
     SEQUENCING_PLATFORM
+    GENOME_FASTA
+    ALIGNMENT_MODE
     IS_END_TO_END_READ
     READ_PAIR_TYPE
     HAS_BASE_ACCURACY
     IS_ERROR_CORRECTED
+    MIN_SV_LEN
     // derived configuration values
     IS_END_TO_END_PLATFORM
     IS_PAIRED_READS
     IS_ONT
     IS_PACBIO
+    IS_MAP_HIFI
     // counter keys
     N_SEQS
     N_READS
     N_ORPHANS
+    N_UNSPLIT_ALNS
     N_ALNS
+    N_LARGE_CIGAR_INDELS
     N_BLOCKS
     N_READS_OUT
     N_READS_SV
@@ -131,8 +139,9 @@ pub fn stream() -> Result<(), Box<dyn Error>> {
 
     // get config from environment variables
     let mut cfg = Config::new();
-    cfg.set_string_env(&[SEQUENCING_PLATFORM, READ_PAIR_TYPE]);
+    cfg.set_string_env(&[SEQUENCING_PLATFORM, GENOME_FASTA, ALIGNMENT_MODE, READ_PAIR_TYPE]);
     cfg.set_bool_env(&[IS_END_TO_END_READ, HAS_BASE_ACCURACY, IS_ERROR_CORRECTED]);
+    cfg.set_usize_env(&[MIN_SV_LEN]);
 
     // set derived config values
     cfg.set_bool( IS_END_TO_END_PLATFORM, *cfg.get_bool(IS_END_TO_END_READ));
@@ -140,13 +149,16 @@ pub fn stream() -> Result<(), Box<dyn Error>> {
     cfg.set_bool( IS_ONT,                 cfg.equals_string(SEQUENCING_PLATFORM, "ONT"));
     cfg.set_bool( IS_PACBIO,              cfg.equals_string(SEQUENCING_PLATFORM, "PacBioMolecule") || 
                                                      cfg.equals_string(SEQUENCING_PLATFORM, "PacBioStrand") );
+    cfg.set_bool( IS_MAP_HIFI,            cfg.equals_string(ALIGNMENT_MODE, "map-hifi"));
 
     // initialize counters
     let mut ctrs = Counters::new(TOOL, &[
-        (N_SEQS,       "input sequences, i.e., single reads or read pairs"),
-        (N_READS,      "input reads"),
-        (N_ORPHANS,    "orphaned reads from read pairs with one quality-filtered read"),
-        (N_ALNS,       "input alignments"),
+        (N_SEQS,         "input sequences, i.e., single reads or read pairs"),
+        (N_READS,        "input reads"),
+        (N_ORPHANS,      "orphaned reads from read pairs with one quality-filtered read"),
+        (N_UNSPLIT_ALNS, "input alignments prior to CIGAR splitting"),
+        (N_ALNS,         "output alignments after CIGAR splitting"),
+        (N_LARGE_CIGAR_INDELS, "large indels in CIGAR strings split to supplemental alignments"),
         (N_READS_OUT,  "fully processed on-target reads"),
         (N_READS_SV,   "fully processed reads with putative structural variants"),
         (N_TOTAL_JXNS, "junction in fully processed reads"),
@@ -165,14 +177,22 @@ pub fn stream() -> Result<(), Box<dyn Error>> {
     w.log.initializing();
 
     // build tool support resources
+    let large_indel_splitter = LargeIndelSplitter::new(
+        *w.cfg.get_usize(MIN_SV_LEN), 
+        20, // TODO: expose as option?
+        ['d', 's'],
+        *w.cfg.get_bool(IS_MAP_HIFI),
+        w.cfg.get_string(GENOME_FASTA),
+    );
     let mut tool = Tool {
-        chroms:        Chroms::new(&mut w.cfg),
-        targets:       TargetRegions::from_env(&mut w, false),
-        aln_failure:   AlnFailure::new(&mut w),
-        traversal:     Traversal::new(&mut w),
-        splitter:      ChimeraSplitter::new(&mut w),
-        endpoints:     Endpoints::new(&mut w),
-        incoming_tags: StageTags::Alignment.tags_after_stage(),
+        chroms:         Chroms::new(&mut w.cfg),
+        targets:        TargetRegions::from_env(&mut w, false),
+        aln_failure:    AlnFailure::new(&mut w),
+        traversal:      Traversal::new(&mut w),
+        indel_splitter: large_indel_splitter,
+        splitter:       ChimeraSplitter::new(&mut w),
+        endpoints:      Endpoints::new(&mut w),
+        incoming_tags:  StageTags::Alignment.tags_after_stage(),
         has_base_accuracy:  *w.cfg.get_bool(HAS_BASE_ACCURACY),
         is_error_corrected: *w.cfg.get_bool(IS_ERROR_CORRECTED),
     };
@@ -188,13 +208,13 @@ pub fn stream() -> Result<(), Box<dyn Error>> {
     // use different record_parsers for single vs. paired-end reads
     w.log.print("processing reads from SAM records");
     if *w.cfg.get_bool(IS_PAIRED_READS) {
-        rs.group_by_in_place_serial(
-            |alns: &mut [SamRecord]| parse_paired_end(alns, &mut w, &mut tool), 
+        rs.group_by_owned_serial(
+            |alns: Vec<SamRecord>| parse_paired_end(alns, &mut w, &mut tool), 
             &["qname"]
         );
     } else {
-        rs.group_by_in_place_serial(
-            |alns: &mut [SamRecord]| parse_single_read(alns, &mut w, &mut tool), 
+        rs.group_by_owned_serial(
+            |alns: Vec<SamRecord>| parse_single_read(alns, &mut w, &mut tool, true), 
             &["qname"]
         );
     }; 
@@ -204,7 +224,8 @@ pub fn stream() -> Result<(), Box<dyn Error>> {
 
     // report counter values
     w.ctrs.print_grouped(&[
-        &[N_SEQS, N_READS, N_ORPHANS, N_ALNS],
+        &[N_SEQS, N_READS, N_ORPHANS],
+        &[N_UNSPLIT_ALNS, N_ALNS, N_LARGE_CIGAR_INDELS],
         &[N_READS_BY_OUTCOME],
         &[N_BY_GENOME],
         &[N_READS_OUT, N_READS_SV, N_TOTAL_JXNS, N_BLOCKS, N_CHIMERIC],
@@ -221,16 +242,16 @@ pub fn stream() -> Result<(), Box<dyn Error>> {
 
 // process all alignments for a paired-end read pair
 fn parse_paired_end(
-    alns: &mut [SamRecord], 
+    mut alns: Vec<SamRecord>, 
     w: &mut Workflow,
     tool: &mut Tool,
-) -> Result<Vec<usize>, Box<dyn Error>> {
+) -> Result<Vec<SamRecord>, Box<dyn Error>> {
     let n_alns = alns.len();
 
     // short-circuit merged read pairs by treating them as single reads
     // regardless of how many alignments the merged read has
     if alns[0].get_tag_value(FASTP_MERGE).is_some(){
-        return parse_single_read(alns, w, tool);
+        return parse_single_read(alns, w, tool, false);
     }
 
     // adjust QNAMEs to indicate unmerged read number, i.e., to be unique per paired read
@@ -247,9 +268,12 @@ fn parse_paired_end(
     // orphaned reads create a spike at insert size == read length
     if n_read1 == n_alns {
         w.ctrs.increment(N_ORPHANS);
-        return parse_single_read(alns, w, tool); // retains /1 suffix on QNAME as marker of orphan status
+        return parse_single_read(alns, w, tool, false); // retains /1 suffix on QNAME as marker of orphan status
     }
     w.ctrs.increment(N_SEQS);
+
+    // do not split large indels in short reads
+    w.ctrs.add_to(N_UNSPLIT_ALNS, n_alns);
 
     // sort unmerged paired reads by read number then by query start position
     alns.sort_by_key(|aln| (
@@ -264,28 +288,38 @@ fn parse_paired_end(
     process_read(2, &mut alns[n_read1..], w, tool, true, paired_outer_node)?;
 
     // print all alignments for both paired reads, regardless of outcome
-    Ok((0..n_alns).collect())
+    Ok(alns)
 }
 
 // process all alignments for a single read or merged read pair
 fn parse_single_read(
-    alns: &mut [SamRecord], 
+    mut alns: Vec<SamRecord>, 
     w: &mut Workflow,
     tool: &mut Tool,
-) -> Result<Vec<usize>, Box<dyn Error>> {
+    split_cigar_indels: bool,
+) -> Result<Vec<SamRecord>, Box<dyn Error>> {
     w.ctrs.increment(N_SEQS);
 
-    // sort multiple alignments by query start position
+    // split alignments at large indels
+    let n_unsplit_alns = alns.len();
+    if split_cigar_indels {
+        alns = tool.indel_splitter.split_large_indels(alns);        
+    }
     let n_alns = alns.len();
+    let n_large_cigar_indels = n_alns - n_unsplit_alns;
+    w.ctrs.add_to(N_UNSPLIT_ALNS, n_unsplit_alns);
+    w.ctrs.add_to(N_LARGE_CIGAR_INDELS, n_large_cigar_indels);
+
+    // sort multiple alignments by query start position
     if n_alns > 1 {
         alns.sort_by_key(|aln| aln.get_query_start0());
     }
 
     // process the 5'-3' sorted alignments
-    process_read(1, alns, w, tool, false, 0)?;
+    process_read(1, &mut alns, w, tool, false, 0)?;
 
     // print all alignments for the read, regardless of outcome
-    Ok((0..n_alns).collect())
+    Ok(alns)
 }
 
 // process the alignments for one read (of a pair)

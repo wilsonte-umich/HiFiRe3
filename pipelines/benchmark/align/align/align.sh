@@ -82,6 +82,10 @@ if [ "${RUN_PREALIGNMENT_FASTP}" != "" ]; then
     fi  
     export MERGE_STEP_COMMAND="perl $ALIGN_DIR/adjust_merge_tags.pl"
 fi
+export SPLIT_ALIGNMENTS=cat
+if [ "$MIN_SV_LEN" != "0" ] && [ "$MIN_SV_LEN" != "" ] ; then
+    SPLIT_ALIGNMENTS="${HF3_TOOLS_BIN} split_alignments"
+fi
 
 #------------------------------------------------------------------
 # process reads and align to genome
@@ -106,6 +110,9 @@ minimap2 \
     -y -Y --secondary=no --cs \
     -r ${BANDWIDTH} \
     ${MINIMAP2_INDEX_WRK} - 2>${MINIMAP_LOG_FILE} |
+
+# process reads to split long CIGAR indels into supplemental alignments
+${SPLIT_ALIGNMENTS} |
 
 # sort reads to BENCHMARK_BAM
 samtools sort -@ ${SAMTOOLS_CPU} -T ${TMP_FILE_PREFIX_SMALL} -o ${BENCHMARK_BAM} -

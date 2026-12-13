@@ -36,6 +36,7 @@ actions:
             - localization
             - targets
             - SV
+            - simple-repeat
         resources:
             required:
                 total-ram: 24G

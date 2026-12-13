@@ -18,7 +18,7 @@
 use std::error::Error;
 use std::fs;
 use std::path::PathBuf;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use rust_htslib::bcf;
 use rust_htslib::bcf::Read as VcfRead;
 use mdi::pub_key_constants;
@@ -27,24 +27,27 @@ use mdi::{InputCsv, OutputCsv};
 use genomex::genome::{Chroms, TargetRegions, Exclusions};
 use crate::junctions::FinalJunction;
 use crate::benchmark::*;
+use crate::junctions::*;
 
 // constants for environment variable, config, and counter keys, etc.
 const TOOL: &str = "compare_sv_calls";
 pub_key_constants!(
     // from environment variables
-    N_CPU
-    SEQUENCING_PLATFORM
-    GENOME_FASTA
-    IS_COMPOSITE_GENOME
-    ENZYME_NAME
     MIN_N_OBSERVED
     MIN_SV_MAPQ
     MIN_SV_LEN
-    MATCH_DISTANCE
+    MIN_SIMPLE_REPEAT_LEN
+    SIMPLE_REPEAT_PADDING
+    GENOME_REPEAT_MASKER_BED
+    GENOME_SIMPLE_REPEAT_BED
+    BREAKPOINT_TOLERANCE
+    OVERLAP_TOLERANCE
+    HF3_SAMPLE_DIR
+    ENZYME_NAME
+    IS_COMPOSITE_GENOME
     TRUTHSET_DIR
     TRUTHSET_IS_COMPOSITE_GENOME
     PRIMARY_GENOME_EXCLUSIONS
-    SV_FINAL_JUNCTIONS_FILE_1
     BENCHMARK_ADMIXED_CALLS
     BENCHMARK_AGGREGATED_CALLS
     // counter keys
@@ -59,11 +62,13 @@ pub_key_constants!(
 /// Tool for processing VCF SV calls.
 pub struct ComparisonTool {
     min_n_observed: u16,
-    _min_sv_mapq: u8,
+    min_sv_mapq: u8,
     min_sv_len: u32,
-    match_distance: u32,
+    breakpoint_tolerance: u32, // a wide tolerance during initial breakpoint-level matching
+    overlap_tolerance: u32, // a narrow tolerance to allow closely adjacent spans to be overlapping
     pub chroms:  Chroms,
     pub targets: TargetRegions,
+    simple_repeats: SimpleRepeats,
     pub is_composite_genome: bool,
     truthset_is_composite_genome: bool,
     pub primary_genome_exclusions: Exclusions,
@@ -76,12 +81,15 @@ pub fn main() -> Result<(), Box<dyn Error>> {
 
     // get config from environment variables
     let mut cfg = Config::new();
+    cfg.set_usize_env( &[MIN_N_OBSERVED, MIN_SV_MAPQ, MIN_SV_LEN, BREAKPOINT_TOLERANCE, OVERLAP_TOLERANCE]);
+    cfg.set_u32_env(   &[MIN_SIMPLE_REPEAT_LEN, SIMPLE_REPEAT_PADDING]);
     cfg.set_string_env(&[
-        SEQUENCING_PLATFORM, GENOME_FASTA, ENZYME_NAME, 
-        SV_FINAL_JUNCTIONS_FILE_1, TRUTHSET_DIR, PRIMARY_GENOME_EXCLUSIONS,
+        GENOME_REPEAT_MASKER_BED, GENOME_SIMPLE_REPEAT_BED,
+        HF3_SAMPLE_DIR, ENZYME_NAME, 
+        TRUTHSET_DIR, 
+        PRIMARY_GENOME_EXCLUSIONS,
         BENCHMARK_ADMIXED_CALLS, BENCHMARK_AGGREGATED_CALLS
     ]);
-    cfg.set_usize_env( &[N_CPU, MIN_N_OBSERVED, MIN_SV_MAPQ, MIN_SV_LEN, MATCH_DISTANCE]);
     cfg.set_bool_env( &[IS_COMPOSITE_GENOME, TRUTHSET_IS_COMPOSITE_GENOME]);
 
     // initialize counters
@@ -101,15 +109,24 @@ pub fn main() -> Result<(), Box<dyn Error>> {
     // collect the working chromosomes and targets
     let chroms = Chroms::new(&mut w.cfg);
     let targets = TargetRegions::from_env(&mut w, false);
+    let simple_repeats = SimpleRepeats::new(
+         true,
+         w.cfg.get_string(GENOME_REPEAT_MASKER_BED),
+          w.cfg.get_string(GENOME_SIMPLE_REPEAT_BED),
+          *w.cfg.get_u32( MIN_SIMPLE_REPEAT_LEN),
+          *w.cfg.get_u32(SIMPLE_REPEAT_PADDING),
+    );
 
     // create the digestion tool
     let mut tool = ComparisonTool {
         min_n_observed: *w.cfg.get_usize(MIN_N_OBSERVED) as u16,
-        _min_sv_mapq:   *w.cfg.get_usize(MIN_SV_MAPQ) as u8,
+        min_sv_mapq:    *w.cfg.get_usize(MIN_SV_MAPQ) as u8,
         min_sv_len:     *w.cfg.get_usize(MIN_SV_LEN) as u32,
-        match_distance: *w.cfg.get_usize(MATCH_DISTANCE) as u32,
-        chroms:  chroms,
-        targets: targets,
+        breakpoint_tolerance: *w.cfg.get_usize(BREAKPOINT_TOLERANCE) as u32,
+        overlap_tolerance: *w.cfg.get_usize(OVERLAP_TOLERANCE) as u32,
+        chroms,
+        targets,
+        simple_repeats,
         is_composite_genome: *w.cfg.get_bool(IS_COMPOSITE_GENOME),
         truthset_is_composite_genome: *w.cfg.get_bool(TRUTHSET_IS_COMPOSITE_GENOME),
         primary_genome_exclusions: Exclusions::new(w.cfg.get_string(PRIMARY_GENOME_EXCLUSIONS), false),
@@ -120,10 +137,8 @@ pub fn main() -> Result<(), Box<dyn Error>> {
     // load junctions into a single table identified by source
     load_hf3_jxns(&mut w, &mut tool)?;
     load_vcf_jxns(&mut w, &mut tool, "sniffles", N_INPUT_JXNS_SNF, N_OUTPUT_JXNS_SNF)?;
-    load_vcf_jxns(&mut w, &mut tool, "cutesv", N_INPUT_JXNS_CSV, N_OUTPUT_JXNS_CSV)?;
-    let jxn_id = fuzzy_match_junctions(&mut w, &mut tool);
-    rescue_cutesv_dels(&mut w, &mut tool, jxn_id);
-    tool.jxn_calls.retain(|jxn| jxn.jxn_id > 0); // drop rejected junctions after group assessment
+    load_vcf_jxns(&mut w, &mut tool, "cutesv",   N_INPUT_JXNS_CSV, N_OUTPUT_JXNS_CSV)?;
+    fuzzy_match_junctions(&mut w, &mut tool);
     write_admixed_calls(&mut w, &mut tool);
     write_aggregated_calls(&mut w, &mut tool);
 
@@ -138,6 +153,21 @@ pub fn main() -> Result<(), Box<dyn Error>> {
 // -----------------------------------------------------------------------------
 // load junctions from all data sets
 // -----------------------------------------------------------------------------
+fn get_file(w: &Workflow, dir_key: &str, suffix: &str) -> Result<Option<PathBuf>, Box<dyn Error>> {
+    let dir = w.cfg.get_string(dir_key);
+    let mut filepath = None::<PathBuf>;
+    for entry in fs::read_dir(dir)? {
+        let path = entry?.path();
+        if path.is_file() && path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.ends_with(suffix)) {
+            filepath = Some(path);
+            break;
+        }
+    }
+    Ok(filepath)
+}
 /// Load HiFiRe3 Final Junctions.
 fn load_hf3_jxns(
     w: &mut Workflow, 
@@ -145,8 +175,12 @@ fn load_hf3_jxns(
 ) -> Result<(), Box<dyn Error>>{
     w.log.print("loading HiFiRe3 junctions");
 
-    // open the HiFiRe3 final junctions file
-    let filepath = w.cfg.get_string(SV_FINAL_JUNCTIONS_FILE_1);
+    // find and open the HiFiRe3 final junctions file
+    let suffix = "final_junctions_1.txt.bgz";
+    let filepath = get_file(w, HF3_SAMPLE_DIR, suffix)?
+        .expect("Missing HiFiRe3 final junctions file.");
+    let filepath = filepath.to_str()
+        .expect("Non-UTF8 characters in final junctions file path.");
     let mut csv = InputCsv::open(filepath);
 
     // process junction lines
@@ -167,8 +201,8 @@ fn load_hf3_jxns(
         let mut pos1_1 = jxn.ref_pos1_1;
         let mut pos1_2 = jxn.ref_pos1_2; 
         let mut strands = jxn.get_strand_encoding();
-        let pos1_2_csv = jxn.adjust_pos1_2_to_cutesv(pos1_2);
-        let sv_size = jxn.adjust_to_vcf(
+        let (match_offset, ref_offset, sv_size) = adjust_hf3_jxn(
+            &jxn,
             &mut chrom_1,
             &mut pos1_1,
             &mut chrom_2,
@@ -177,7 +211,7 @@ fn load_hf3_jxns(
         );
 
         // filter to retain only on-target junctions
-        // redundant with SV calling, but ensure consistency with load_snf_jxns()
+        // redundant with SV calling, but ensure consistency with load_vcf_jxns()
         if !sv_is_on_target(
             &chrom_1, pos1_1, &chrom_1, pos1_1, &tool
         ) { continue  }
@@ -187,27 +221,44 @@ fn load_hf3_jxns(
             &chrom_1, pos1_1, &chrom_1, pos1_1, &tool
         ) { continue  }
 
+        // collect additional values
+        let sv_type = SvType::from_final_junction(&jxn);
+        let (aln_ori, nodes) = 
+            AligmmentOrientation::from_type_and_strands(
+                &sv_type, &strands, pos1_1, pos1_2, match_offset
+        );
+        let is_simple_repeat = tool.simple_repeats.is_simple_repeat(
+            &chrom_1, pos1_1, 
+            &chrom_2, pos1_2, 
+        );
+
         // commit the junction call
         tool.jxn_calls.push(JunctionCall { 
             jxn_id: 0,
 
-            sv_type: SvType::from_final_junction(&jxn), 
-            strands: strands,
+            aln_ori,
+            // currently unused, too difficult to match HF3 to SNF/CSV without SNF/CSV junction information
+            _nodes: nodes, 
 
-            source:     SvSource::HiFiRe3,
+            sv_type, 
+            strands,
+
+            source: SvSource::HiFiRe3,
 
             chrom_1, 
             pos1_1, 
             chrom_2, 
             pos1_2, 
-            pos1_2_csv,
 
-            sv_size:     sv_size, 
             frag_size:   jxn.get_median_insert_size(),
             stem_length: jxn.min_stem_length,
 
-            offset:  jxn.offset,
-            jxn_seq: jxn.jxn_seq.clone(),
+            is_simple_repeat,
+
+            ref_offset, 
+            jxn_offset:  jxn.offset as i32,
+            sv_size,
+            jxn_seq:     jxn.jxn_seq.clone(),
             
             n_observed: jxn.n_instances_dedup, //n_reads_dedup,
             mapq:       jxn.max_min_mapq,
@@ -242,19 +293,9 @@ fn load_vcf_jxns(
     };
 
     // find and open the truth set VCF file
-    let dir = w.cfg.get_string(TRUTHSET_DIR);
-    let mut filepath = None::<PathBuf>;
-    for entry in fs::read_dir(dir)? {
-        let path = entry?.path();
-        if path.is_file() && path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| name.ends_with(&format!("{}.frag_sizes.vcf.gz", sv_caller))) {
-            filepath = Some(path);
-            break;
-        }
-    }
-    let filepath = filepath.expect(&format!("Missing {} truth set VCF.", sv_caller));
+    let suffix = format!("{}.frag_sizes.vcf.gz", sv_caller);
+    let filepath = get_file(w, TRUTHSET_DIR, &suffix)?
+        .expect(&format!("Missing {} truth set VCF.", sv_caller));
     let mut vcf = bcf::Reader::from_path(filepath)?;
 
     // process junction lines, as returned by `digest_sv_alleles`
@@ -300,16 +341,35 @@ fn load_vcf_jxns(
         ) { continue  }
 
         // collect additional values
-        let pos1_2_csv = if sv_source == SvSource::CuteSV { pos1_2 } else { 0 };
-        let sv_size = get_vcf_sv_size(&chrom_1, pos1_1, &chrom_2, pos1_2);
+        let sv_len = get_vcf_sv_len(&jxn)?;
+        let ref_offset = match sv_type{
+            SvType::Del | SvType::Dup => -sv_len,
+            _ => sv_len
+        };
+        let mapq = match sv_caller {
+            "sniffles" => jxn.qual() as u8,
+            _ => tool.min_sv_mapq, // CuteSv does not report alignment-derived qual; was enforced during calling
+        };
         let qnames = get_vcf_qnames(&jxn)?.expect("Missing INFO/RNAMES");
+        let (aln_ori, nodes) = 
+            AligmmentOrientation::from_type_and_strands(
+                &sv_type, &strands, pos1_1, pos1_2, 0
+            );
+        let is_simple_repeat = tool.simple_repeats.is_simple_repeat(
+            &chrom_1, pos1_1, 
+            &chrom_2, pos1_2, 
+        );
 
         // commit junction call
         tool.jxn_calls.push(JunctionCall { 
             jxn_id: 0,
 
+            aln_ori,
+            // currently unused, too difficult to match HF3 to SNF/CSV without SNF/CSV junction information
+            _nodes: nodes,
+
             sv_type, 
-            strands: strands,
+            strands,
 
             source: sv_source.clone(),
 
@@ -317,17 +377,19 @@ fn load_vcf_jxns(
             pos1_1, 
             chrom_2, 
             pos1_2, 
-            pos1_2_csv,
 
-            sv_size, 
             frag_size:   get_frag_size(&jxn, &tool)?,
             stem_length: get_stem_length(&jxn, &tool)?,
 
-            offset: -999,
+            is_simple_repeat,
+
+            ref_offset,
+            jxn_offset: -999,
+            sv_size: sv_len,
             jxn_seq: "?".to_string(), // microhomology not available
-            
+
             n_observed: get_vcf_n_observed(&jxn, &sv_source)?,
-            mapq: jxn.qual() as u8,
+            mapq,
             divergence: 0.0,
 
             jxn_fail: 0,
@@ -348,109 +410,70 @@ fn load_vcf_jxns(
 // write a table of admixed SV/junction calls
 // -----------------------------------------------------------------------------
 /// Group, i.e., fuzzy match, junctions across algorithms by setting their `jxn_id`.
-pub fn fuzzy_match_junctions(
+/// 
+/// This version uses a wide tolerance to ensure matching of variably-encoded junctions
+/// followed by further grouping of mutually overlapping junctions to ensure that
+/// two nearby but different SVs are not grouped together. 
+fn fuzzy_match_junctions(
     w: &mut Workflow, 
     tool: &mut ComparisonTool
-) -> u32 {
+) {
     w.log.print("grouping junctions");
     let mut jxn_id = 0_u32;
-    let mut jxns: Vec<_> = tool.jxn_calls.iter_mut().map(|x| x).collect();
+    let mut jxns: Vec<_> = tool.jxn_calls.iter_mut()
+        .map(|x| x).collect();
 
-    // fuzzy group by sv_type, strands, chrom_1, pos_1
+    // fuzzy group by aln_orientation, chrom_1, pos_1
+    // this tracks DEL, DUP and INS in one process
+    // use a wide tolerance to ensure matching of variably-encoded junctions
     jxns.sort_unstable_by_key(|jxn| (
-        jxn.sv_type.clone(), jxn.strands.clone(), jxn.chrom_1.clone(), jxn.pos1_1
+        jxn.aln_ori.clone(), jxn.chrom_1.clone(), jxn.pos1_1
     ));
     for jxns in jxns.chunk_by_mut(|a, b|{
-        a.sv_type == b.sv_type && a.strands == b.strands && a.chrom_1 == b.chrom_1 && 
-        b.pos1_1 - a.pos1_1 <= tool.match_distance
+        a.aln_ori == b.aln_ori && a.chrom_1 == b.chrom_1 && 
+        b.pos1_1 - a.pos1_1 <= tool.breakpoint_tolerance
     }){
-
         // fuzzy group by chrom_2, pos_2
         jxns.sort_unstable_by_key(|jxn| (
             jxn.chrom_2.clone(), jxn.pos1_2
         ));
         for jxns in jxns.chunk_by_mut(|a, b|{
             a.chrom_2 == b.chrom_2 && 
-            b.pos1_2 - a.pos1_2 <= tool.match_distance
+            b.pos1_2 - a.pos1_2 <= tool.breakpoint_tolerance
         }){
-
-            // keep a junction if any algorithm claims at least min_n_observed reads
-            let max_n_observed = jxns.iter()
-                .map(|x| x.n_observed)
-                .max()
-                .unwrap();
-
-            // keep a junction if all algorithms said it was larger than min_sv_len
-            let min_sv_size = jxns.iter()
-                .map(|x| x.sv_size)
-                .min()
-                .unwrap();
-
-            // set a shared id on all fuzzy-matched junctions in a group
-            if min_sv_size >= tool.min_sv_len &&
-               max_n_observed >= tool.min_n_observed {                
-                jxn_id += 1;
-                for jxn in jxns {
-                    jxn.jxn_id = jxn_id;
-                }                
-            }
-        }
-    }
-    jxn_id
-}
-
-/// Continue fuzzy grouping by matching HiFiRe3 to CuteSV DEL events, where
-/// CuteSV encoding differences lead to match failure at large junction offsets.
-pub fn rescue_cutesv_dels(
-    w: &mut Workflow, 
-    tool: &mut ComparisonTool,
-    mut jxn_id: u32,
-){
-    w.log.print("rescuing CuteSV DEL junctions");
-    let mut jxns: Vec<_> = tool.jxn_calls.iter_mut()
-        .filter(|x| {
-            x.source != SvSource::Sniffles &&
-            x.sv_type == SvType::Del
-        })
-        .collect();
-
-    // fuzzy group by sv_type, strands, chrom_1, pos_1
-    jxns.sort_unstable_by_key(|jxn| (
-        jxn.chrom_1.clone(), jxn.pos1_1
-    ));
-    for jxns in jxns.chunk_by_mut(|a, b|{
-        a.chrom_1 == b.chrom_1 && 
-        b.pos1_1 - a.pos1_1 <= tool.match_distance
-    }){
-
-        // fuzzy group by chrom_2, pos_2
-        jxns.sort_unstable_by_key(|jxn| (
-            jxn.chrom_2.clone(), jxn.pos1_2_csv
-        ));
-        for jxns in jxns.chunk_by_mut(|a, b|{
-            a.chrom_2 == b.chrom_2 && 
-            b.pos1_2_csv - a.pos1_2_csv <= tool.match_distance
-        }){
-            if jxns.len() > 1 {
-                let mut hf3_jxn_ids: Vec<_> = jxns.iter()
-                    .filter_map(|jxn| if jxn.source == SvSource::HiFiRe3 {
-                        Some(jxn.jxn_id)
+            // parse junctions into groups with mutually overlapping members
+            let mut jxn_groups: Vec<Vec<usize>> = Vec::new();
+            if jxns.len() == 1 || jxns[0].aln_ori.is_translocation() {
+                jxn_groups.push((0..jxns.len()).collect());
+            } else {
+                jxns.sort_unstable_by_key(|j| (j.pos1_1, j.pos1_2));
+                let mut current_group = vec![0];
+                let mut current_max_end = jxns[0].pos1_2;
+                for i0 in 1..jxns.len() {
+                    if jxns[i0].pos1_1 <= current_max_end + tool.overlap_tolerance {
+                        current_group.push(i0);
+                        if jxns[i0].pos1_2 > current_max_end {
+                            current_max_end = jxns[i0].pos1_2;
+                        }
                     } else {
-                        None
-                    })
-                    .collect();
-                if hf3_jxn_ids.len() > 0 {
-                    if hf3_jxn_ids[0] == 0 {
-                        jxn_id += 1;
-                        hf3_jxn_ids[0] = jxn_id;
+                        jxn_groups.push(current_group);
+                        current_group = vec![i0];
+                        current_max_end = jxns[i0].pos1_2;
                     }
-                    for jxn in jxns {
-                        jxn.jxn_id = hf3_jxn_ids[0];
-                    }  
+                }
+                jxn_groups.push(current_group);
+            }
+
+            // commit the overlap groups with quality assessments
+            for jxn_group in jxn_groups {
+                // set a shared id on all fuzzy-matched junctions in a group            
+                jxn_id += 1;
+                for i0 in jxn_group {
+                    jxns[i0].jxn_id = jxn_id;
                 }
             }
         }
-    }
+    }  
 }
 
 // -----------------------------------------------------------------------------
@@ -481,7 +504,11 @@ fn write_aggregated_calls(w: &mut Workflow, tool: &mut ComparisonTool){
         // due to grouping differences between the initial callers and this script,
         // it is possible for an algorithm to have more than one call per output group
         let mut by_algo: FxHashMap<SvSource, Vec<&JunctionCall>> = FxHashMap::default();
+        let mut qnames: FxHashSet::<String> = FxHashSet::default();
         for jxn in jxns.into_iter() {
+            for qname in jxn.qnames.split(','){
+                qnames.insert(qname.to_string());
+            }
             by_algo
                 .entry(jxn.source.clone())
                 .or_insert_with(Vec::new)
@@ -512,35 +539,50 @@ fn write_aggregated_calls(w: &mut Workflow, tool: &mut ComparisonTool){
         } else { continue };
 
         // collect additional values in an algorithmic fashion
-        let mut pos1_2_csv    = 0_u32;
-        let mut frag_size_hf3 = 0_u32;
-        let mut frag_size_vcf = 0_u32;
+        let mut frag_size_hf3 = 0;
+        let mut frag_size_vcf = 0;
+        let mut is_simple_repeat = false;
+        let mut min_mapq = u8::MAX;
         let mut mosaic = false;
         let mut vaf = 0.0;
         let mut algorithms = 0_u8;
         let hf3 = if let Some(jxns) = by_algo.get(&SvSource::HiFiRe3) {
-            pos1_2_csv = jxns[0].pos1_2_csv;
             frag_size_hf3 = jxns[0].frag_size;
+            is_simple_repeat |= jxns[0].is_simple_repeat;
+            min_mapq = min_mapq.min(jxns[0].mapq);
             algorithms |= AlgorithmOutcomes::HiFiRe3 as u8;
-            jxns[0].n_observed
+            jxns.iter().map(|j| j.n_observed).sum()
         } else { 0 };
         let csv = if let Some(jxns) = by_algo.get(&SvSource::CuteSV) {
-            pos1_2_csv = jxns[0].pos1_2_csv;
             frag_size_vcf = jxns[0].frag_size;
+            is_simple_repeat |= jxns[0].is_simple_repeat;
+            min_mapq = min_mapq.min(jxns[0].mapq);
             vaf = jxns[0].vaf; // unless overridden by Sniffles
             algorithms |= AlgorithmOutcomes::CuteSV as u8;
-            jxns[0].n_observed
+            jxns.iter().map(|j| j.n_observed).sum()
         } else { 0 };
         let snf = if let Some(jxns) = by_algo.get(&SvSource::Sniffles) {
             frag_size_vcf = jxns[0].frag_size; 
+            is_simple_repeat |= jxns[0].is_simple_repeat;
+            min_mapq = min_mapq.min(jxns[0].mapq);
             mosaic = jxns[0].mosaic;
             vaf = jxns[0].vaf;
             algorithms |= AlgorithmOutcomes::Sniffles as u8;
-            jxns[0].n_observed
+            jxns.iter().map(|j| j.n_observed).sum()
         } else { 0 };
+
+        // filter the list of aggregated junctions (admixed junctions retain more)
+        if hf3 < tool.min_n_observed && 
+           snf < tool.min_n_observed && 
+           csv < tool.min_n_observed { continue }
+        if ref_jxn.sv_size.unsigned_abs() < tool.min_sv_len  { continue }
+        if min_mapq < tool.min_sv_mapq { continue }
 
         jxn_calls.push(JunctionCallCollapsed { 
             jxn_id:         ref_jxn.jxn_id, 
+
+            aln_ori:        ref_jxn.aln_ori.clone(), 
+            // nodes:          ref_jxn.nodes.clone(), 
 
             sv_type:        ref_jxn.sv_type.clone(), 
             strands:        ref_jxn.strands.clone(), 
@@ -555,16 +597,18 @@ fn write_aggregated_calls(w: &mut Workflow, tool: &mut ComparisonTool){
             pos1_1:         ref_jxn.pos1_1, 
             chrom_2:        ref_jxn.chrom_2.clone(), 
             pos1_2:         ref_jxn.pos1_2, 
-            pos1_2_csv, 
-
-            sv_size:        ref_jxn.sv_size, 
+ 
             frag_size_hf3, 
             frag_size_vcf, 
 
-            offset:     ref_jxn.offset, 
+            is_simple_repeat,
+            
+            ref_offset: ref_jxn.ref_offset,
+            jxn_offset: ref_jxn.jxn_offset,
+            sv_size:    ref_jxn.sv_size,
             jxn_seq:    ref_jxn.jxn_seq.clone(), 
 
-            mapq:       ref_jxn.mapq, 
+            min_mapq, 
             divergence: ref_jxn.divergence, 
 
             jxn_fail:     ref_jxn.jxn_fail, 
@@ -574,7 +618,7 @@ fn write_aggregated_calls(w: &mut Workflow, tool: &mut ComparisonTool){
             mosaic, 
             vaf, 
 
-            qnames: ref_jxn.qnames.clone(), 
+            qnames: qnames.into_iter().collect::<Vec<String>>().join(","),
         });
     }
 
@@ -582,3 +626,78 @@ fn write_aggregated_calls(w: &mut Workflow, tool: &mut ComparisonTool){
     let csv = OutputCsv::open_env(&mut w.cfg, BENCHMARK_AGGREGATED_CALLS, None);
     csv.serialize_all::<JunctionCallCollapsed>(&jxn_calls);
 }
+
+// /// Group, i.e., fuzzy match, junctions across algorithms by setting their `jxn_id`.
+// /// 
+// /// This version uses tighter matching of breakpoint nodes adjusted by different
+// /// encodings of Colinear junctions by the three algorithms. Currently unused
+// /// as it is too difficult to match HiFiRe3 junctions to Sniffles2/CuteSV junctions 
+// /// without the latter's junction information.
+// pub fn fuzzy_match_junctions(
+//     w: &mut Workflow, 
+//     tool: &mut ComparisonTool
+// ) -> i32 {
+//     w.log.print("grouping junctions");
+//     let mut jxn_id = 0_i32;
+//     let mut jxns: Vec<_> = tool.jxn_calls.iter_mut()
+//         .map(|x| x).collect();
+
+//     // fuzzy group by aln_orientation, chrom_1, pos_1
+//     // this tracks DEL, DUP and INS in one process
+//     jxns.sort_unstable_by_key(|jxn| (
+//         jxn.aln_ori.clone(), jxn.chrom_1.clone(), jxn.nodes.min_aln5_end3
+//     ));
+//     for jxns in jxns.chunk_by_mut(|a, b|{
+//         a.aln_ori == b.aln_ori && a.chrom_1 == b.chrom_1 && 
+//         b.nodes.min_aln5_end3 - a.nodes.max_aln5_end3 <= tool.match_distance
+//     }){
+//         // fuzzy group by chrom_2, pos_2
+//         jxns.sort_unstable_by_key(|jxn| (
+//             jxn.chrom_2.clone(), jxn.nodes.min_aln3_end5
+//         ));
+//         for jxns in jxns.chunk_by_mut(|a, b|{
+//             a.chrom_2 == b.chrom_2 && 
+//             b.nodes.min_aln3_end5 - a.nodes.max_aln3_end5 <= tool.match_distance
+//         }){
+
+//             // keep a junction if any algorithm claims at least min_n_observed reads
+//             let max_n_observed = jxns.iter()
+//                 .map(|x| x.n_observed)
+//                 .max()
+//                 .unwrap();
+
+//             // keep a junction if all algorithms said it was larger than min_sv_len
+//             let min_sv_size = jxns.iter()
+//                 .map(|x| x.sv_size.unsigned_abs())
+//                 .min()
+//                 .unwrap();
+
+//             // keep a junction if any algorithm said it had high mapq
+//             let max_mapq_not_csv = jxns.iter()
+//                 .filter_map(|x| {
+//                     if x.source == SvSource::CuteSV { None } else { Some(x.mapq) }
+//                 })
+//                 .max();
+//             let max_mapq = if max_mapq_not_csv.is_some() { 
+//                 max_mapq_not_csv.unwrap() 
+//             } else  { 
+//                 tool.min_sv_mapq // CuteSv-only SVs do not have an alignment-based MAPQ
+//             };
+
+//             // store junction id as negative if it failed quality
+//             let qual_sign = if 
+//                max_n_observed >= tool.min_n_observed && 
+//                min_sv_size    >= tool.min_sv_len &&
+//                max_mapq       >= tool.min_sv_mapq 
+//             {  1 } else { -1 };
+
+//             // set a shared id on all fuzzy-matched junctions in a group            
+//             jxn_id += 1;
+//             let jxn_id_wrk = jxn_id * qual_sign;
+//             for jxn in jxns {
+//                 jxn.jxn_id = jxn_id_wrk;
+//             }
+//         }
+//     }
+//     jxn_id
+// }

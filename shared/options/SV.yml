@@ -15,3 +15,17 @@ options:
         required: false
         default: 0
         description: "only report SVs with at least this MAPQ in each of the two flanking alignments"
+    suppress-internal-translocations:
+        order: 3
+        short: null
+        type: boolean
+        required: false
+        default: false
+        description: "when set, suppress distant junctions inside ~contiguous flanking alignments"
+    contiguity-tolerance:
+        order: 4
+        short: null
+        type: integer
+        required: false
+        default: 1000
+        description: "breakpoint adjacency tolerance when enforcing --suppress-internal-translocations"

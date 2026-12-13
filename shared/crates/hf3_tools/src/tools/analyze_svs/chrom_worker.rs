@@ -25,17 +25,22 @@ pub_key_constants!(
 );
 
 // process chromosomes received on the channel
-pub fn process_chrom <'a>(
-    chroms:    &'a Chroms,
-    rx_chrom:  Receiver<(String, u8)>,
-    tx_data:   Sender<ChromWorkerData>,
-    n_cpu:     u32,
+pub fn process_chrom <'a, 'b>(
+    chroms: &'a Chroms,
+    simple_repeats: &'b SimpleRepeats,
+    rx_chrom: Receiver<(String, u8)>,
+    tx_data:  Sender<ChromWorkerData>,
+    n_cpu: u32,
 ) -> Result<(), Box<dyn Error>> {
 
     // get config from environment variables
     let mut cfg = Config::new();
-    cfg.set_bool_env(&[EXPECTING_ENDPOINT_RE_SITES, REJECTING_JUNCTION_RE_SITES]);
-    cfg.set_string_env(&[SEQUENCING_PLATFORM, INDEX_FILE_PREFIX_WRK]);
+    cfg.set_bool_env(&[
+        EXPECTING_ENDPOINT_RE_SITES, REJECTING_JUNCTION_RE_SITES,
+    ]);
+    cfg.set_string_env(&[
+        SEQUENCING_PLATFORM, INDEX_FILE_PREFIX_WRK,
+    ]);
     let chrom_file_prefix = cfg.get_string(INDEX_FILE_PREFIX_WRK);
 
     // process chromosomes received on the channel
@@ -63,6 +68,7 @@ pub fn process_chrom <'a>(
             expecting_endpoint_re_sites,
             chroms,
             header,
+            simple_repeats,
             first_alns: Vec::with_capacity(first_alns_capacity), // pre-allocate for first alignments
             tx_data:    &tx_data,
         };
@@ -125,6 +131,7 @@ fn process_alns(
 
     // has_committed_jxn is not the same as READ_HAS_PASSED_JXN or n_alns > 1
     // traversal failures, and only traversal failures, are skipped here; chimeras persist
+    // except that when requested, SVs with breakpoints in simple repeats are suppressed
     let read_has_jxn = n_alns > 1;
     let mut has_committed_jxn = false; 
     let mut prev_jxn_type: u8 = JunctionType::Proper as u8;
@@ -145,7 +152,13 @@ fn process_alns(
             this_jxn_type = ordered_jxn.jxn_type;
             let jxn_failure_flag = bam_tags::get_tag_u8_default(&alns[aln_i], JXN_FAILURE_FLAG, 0);
             let passed_traversal_delta = jxn_failure_flag & JxnFailureFlag::TraversalDelta as u8 == 0;
-            if passed_traversal_delta { // only commit junctions that passed traversal delta
+            let passed_simple_repeat = !tool.simple_repeats.is_simple_repeat_nodes(
+                ordered_jxn.node_aln5_end3, 
+                ordered_jxn.node_aln3_end5,
+                &tool.chroms,
+            );
+            // only commit junctions that passed traversal delta and simple repeat
+            if passed_traversal_delta && passed_simple_repeat { 
                 tool.tx_data.send(ChromWorkerData::Junction((ordered_jxn, jxn_instance)))?;
                 has_committed_jxn = true;
             }

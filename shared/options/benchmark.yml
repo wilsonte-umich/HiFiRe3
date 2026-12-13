@@ -3,7 +3,7 @@
 options:
     min-sv-len:
         order: 1
-        short: null
+        short: B
         type: integer
         required: false
         default: 100

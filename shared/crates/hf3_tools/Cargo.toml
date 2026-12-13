@@ -17,7 +17,7 @@ faimm       = "0.5"
 mini-consensus = { git = "https://github.com/wilsontelab/mini_consensus", branch = "main" }
 
 mdi     = { git = "https://github.com/MiDataInt/mdi-pipelines-framework", branch = "main" }
-genomex = { git = "https://github.com/wilsontelab/genomex-mdi-tools",     branch = "main" }
+# genomex = { git = "https://github.com/wilsontelab/genomex-mdi-tools",     branch = "main" }
 
 # mdi     = { path = "../../../../../../frameworks/developer-forks/mdi-pipelines-framework/crates/mdi" }
-# genomex = { path = "../../../../genomex-mdi-tools/shared/crates/genomex" }
+genomex = { path = "../../../../genomex-mdi-tools/shared/crates/genomex" }

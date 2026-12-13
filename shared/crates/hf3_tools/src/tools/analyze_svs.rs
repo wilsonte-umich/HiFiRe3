@@ -27,6 +27,11 @@ pub_key_constants!(
     MIN_SV_MAPQ
     SEQUENCING_PLATFORM
     INDEX_FILE_PREFIX_WRK
+    SUPPRESS_SIMPLE_REPEATS
+    MIN_SIMPLE_REPEAT_LEN
+    SIMPLE_REPEAT_PADDING
+    GENOME_REPEAT_MASKER_BED
+    GENOME_SIMPLE_REPEAT_BED
     SV_READ_PATHS_FILE
     SV_ALIGNMENTS_FILE
     SV_COVERAGE_FILE
@@ -59,11 +64,13 @@ pub fn main() -> Result<(), Box<dyn Error>> {
     // get config from environment variables
     let mut cfg = Config::new();
     cfg.set_usize_env( &[N_CPU, GROUP_BREAKPOINT_DISTANCE, GROUP_STEM_DISTANCE]);
-    cfg.set_bool_env(  &[DEDUPLICATE_READS]);
-    cfg.set_u32_env(   &[MIN_N_OBSERVED]);
+    cfg.set_bool_env(  &[DEDUPLICATE_READS, SUPPRESS_SIMPLE_REPEATS]);
+    cfg.set_u32_env(   &[MIN_N_OBSERVED, MIN_SIMPLE_REPEAT_LEN, SIMPLE_REPEAT_PADDING]);
     cfg.set_u8_env(    &[MIN_SV_MAPQ]);
     cfg.set_string_env(&[SEQUENCING_PLATFORM, SV_READ_PATHS_FILE,
-                              INDEX_FILE_PREFIX_WRK, SV_ALIGNMENTS_FILE, SV_COVERAGE_FILE,
+                              INDEX_FILE_PREFIX_WRK, 
+                              GENOME_REPEAT_MASKER_BED, GENOME_SIMPLE_REPEAT_BED,
+                              SV_ALIGNMENTS_FILE, SV_COVERAGE_FILE,
                               SV_FINAL_JUNCTIONS_FILE_1, SV_FINAL_JUNCTIONS_FILE_2,
                               ANALYSIS_CHROMS_FILE]);
 
@@ -97,6 +104,15 @@ pub fn main() -> Result<(), Box<dyn Error>> {
     let targets = TargetRegions::from_env(&mut w, false);
     let on_target_chroms = targets.get_region_chroms(&chroms);
     chroms.write_chroms_file(w.cfg.get_string(ANALYSIS_CHROMS_FILE))?;
+
+    // build the required simple repeat excluder
+    let simple_repeats = SimpleRepeats::new(
+        *w.cfg.get_bool( SUPPRESS_SIMPLE_REPEATS),
+         w.cfg.get_string(GENOME_REPEAT_MASKER_BED),
+          w.cfg.get_string(GENOME_SIMPLE_REPEAT_BED),
+          *w.cfg.get_u32( MIN_SIMPLE_REPEAT_LEN),
+          *w.cfg.get_u32(SIMPLE_REPEAT_PADDING),
+    );
 
     // create the junction analysis tool
     let mut tool = JunctionAnalysisTool {
@@ -138,6 +154,7 @@ pub fn main() -> Result<(), Box<dyn Error>> {
             scope.spawn(|_| {
                 chrom_worker::process_chrom(
                     &tool.chroms,
+                    &simple_repeats,
                     rx_chrom,
                     tx_data,
                     tool.n_cpu
@@ -231,7 +248,12 @@ pub fn main() -> Result<(), Box<dyn Error>> {
 
     // write final junctions files in two sort orders
     w.log.print("sorting and writing final junctions");
-    FinalJunction::write_sorted(final_jxns, &tool);
+    FinalJunction::write_sorted(
+        final_jxns, 
+        tool.n_cpu, 
+        &tool.final_jxns_file_1, 
+        &tool.final_jxns_file_2
+    );
 
     // print counts
     w.ctrs.print_grouped(&[

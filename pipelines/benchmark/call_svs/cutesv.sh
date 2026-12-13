@@ -31,6 +31,7 @@ cuteSV \
     --diff_ratio_merging_INS ${DIFF_RATIO_MERGING_INS} \
     --max_cluster_bias_DEL ${MAX_CLUSTER_BIAS_DEL} \
     --diff_ratio_merging_DEL ${DIFF_RATIO_MERGING_DEL} \
+    --genotype \
     ${BENCHMARK_BAM} \
     ${GENOME_FASTA} \
     ${CUTESV_VCF_TMP} \

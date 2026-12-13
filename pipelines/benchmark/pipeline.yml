@@ -31,6 +31,7 @@ actions:
         order: 2
         optionFamilies:
             - SV
+            - simple-repeat
             - benchmark
         resources:
             required:
@@ -48,6 +49,7 @@ actions:
             - restriction-enzyme
             - targets
             - SV
+            - simple-repeat
             - benchmark-compare
         resources:
             required:
@@ -59,13 +61,49 @@ actions:
             recommended:
                 time-limit: 4:00:00
         description: "compare junctions called by HiFiRe3 to Sniffles2 and CuteSV"
-# package:
-#     SVs: # the pipeline action after which a data package should assembled
-#         uploadType: hf3AnalyzeSVs # a signal to the Stage 2 framework regarding the package contents
-#         files:
-#             samplesFile:
-#                 type: txt
-#                 file: $SV_SAMPLES_FILE
+package:
+    compare_svs: # the pipeline action after which a data package should assembled
+        uploadType: hf3BenchmarkSVs # a signal to the Stage 2 framework regarding the package contents
+        files:
+            samplesFile:
+                type: txt
+                file: $SV_SAMPLES_FILE
+            chromsFile:
+                type: txt
+                file: $ANALYSIS_CHROMS_FILE
+            targetsBed:
+                type: bed
+                file: $TARGETS_BED
+            genesBed:
+                type: bed
+                file: $GENES_BED
+            exclusionsBed:
+                type: bed
+                file: $PRIMARY_GENOME_EXCLUSIONS
+            filteringSitesBgz:
+                type: txt.bgz
+                file: $GENOME_FILTERING_SITES_FILE
+            filteringSitesTbi:
+                type: txt.bgz.tbi
+                file: $GENOME_FILTERING_SITES_FILE.tbi
+            svJunctions1Bgz:
+                type: txt.bgz
+                file: $SV_FINAL_JUNCTIONS_FILE_1
+            svJunctions1Tbi:
+                type: txt.bgz.tbi
+                file: $SV_FINAL_JUNCTIONS_FILE_1.tbi
+            # snifflesVcf:
+            #     type: vcf
+            #     file: $TRUTHSET_SNIFFLES_VCF
+            # cutesvVcf:
+            #     type: vcf
+            #     file: $TRUTHSET_CUTESV_VCF
+            admixedCalls:
+                type: txt
+                file: $BENCHMARK_ADMIXED_CALLS
+            aggregatedCalls:
+                type: txt
+                file: $BENCHMARK_AGGREGATED_CALLS
 # container:
 #     supported: false    # set to true if you maintain a container registry for this pipeline [false]
 #     registry:  ghcr.io  # domain name of your OCI-compatible, oras-accessible, container registry [ghcr.io]
