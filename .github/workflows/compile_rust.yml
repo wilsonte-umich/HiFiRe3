@@ -41,6 +41,8 @@ jobs:
         uses: taiki-e/upload-rust-binary-action@v1
         env:
           RUSTFLAGS: "-C target-cpu=x86-64-v3" # AVX2/SIMD support with wide HPC compatibility
+          ZLIB_NO_PKG_CONFIG: "1"
+          LIBZ_SYS_STATIC: "1"
         with:
           bin:           ${{ env.BINARY_NAME }}
           manifest-path: shared/crates/${{ env.BINARY_NAME }}/Cargo.toml
