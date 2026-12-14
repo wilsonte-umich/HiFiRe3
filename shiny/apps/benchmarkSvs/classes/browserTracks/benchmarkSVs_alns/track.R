@@ -28,8 +28,16 @@ items.benchmarkSVs_alnsTrack <- function(...) showTrackSourcesDialog(
 # build method for the S3 class; REQUIRED
 build.benchmarkSVs_alnsTrack <- function(track, reference, coord, layout){
     req(coord, coord$chromosome)
-    Max_Window_Width   <- getTrackSetting(track, "Alignments", "Max_Window_Width", 2000000)
-    if(coord$width > Max_Window_Width) return(trackInfo(track, coord, layout, ": window too wide to plot SVs"))
+    Read_Source        <- getTrackSetting(track, "Alignments", "Read_Source", "truthset")
+    Max_Window_Width   <- getTrackSetting(track, "Alignments", "Max_Window_Width",   2000000)
+    Inches_Per_Row     <- getTrackSetting(track, "Alignments", "Inches_Per_Row",     0.04)
+    Mark_Width_Percent <- getTrackSetting(track, "Alignments", "Mark_Width_Percent", 0.5)
+    Clip_Threshold     <- getTrackSetting(track, "Alignments", "Clip_Threshold",     10)
+    Indel_Threshold    <- getTrackSetting(track, "Alignments", "Indel_Threshold",    3)
+    Span_Line_Width    <- getTrackSetting(track, "Spans", "Span_Line_Width",         3)
+    if(coord$width > Max_Window_Width) return(trackInfo(track, coord, layout, ": window too wide to plot alignments"))
+    markWidth <- max(c(1, coord$width * Mark_Width_Percent / 100))
+    halfMarkWidth <- markWidth / 2
     dataFn <- function(track, reference, coord, sampleName, dataSource){
         # jxns <- hf3_getBenchmarkJxns(dataSource$Source_ID, "admixedCalls")
         # qnames <- if(nrow(jxns) > 1) jxns[
@@ -37,10 +45,9 @@ build.benchmarkSVs_alnsTrack <- function(track, reference, coord, layout){
         #     pos1_1 >= coord$start & 
         #     pos1_2 <= coord$end
         # ][1, strsplit(qnames, ",")] else character()
-        readSource <- req(track$settings$get("Alignments", "Read_Source"))
         benchmarkSVs_alnsTrackBuffer$reSites <<- hf3_getSites_padded(dataSource$Source_ID, coord)
         sortedBam <- switch(
-            readSource,
+            Read_Source,
             HiFiRe3 = {
                 dir <- getSourcePackageOption(dataSource$Source_ID, "benchmark-compare", "hf3-sample-dir")
                 sample <- basename(dir)
@@ -63,8 +70,8 @@ build.benchmarkSVs_alnsTrack <- function(track, reference, coord, layout){
                 benchmarkSVs_alnsTrackBuffer$cigarOps[[aln_i]] <<- cigarOps
                 data.table(
                     chrom = coord$chromosome,
-                    start = aln$pos,
-                    end   = endPos,
+                    start = aln$pos + 0.5 - 1, # 0-referenced (x1 tranformed to 1-referenced)
+                    end   = endPos  + 0.5,     # 1-referenced
                     name  = aln$qname,
                     score = 0.0,
                     strand = if (bitwAnd(aln$flag, 16) == 0) "+" else "-",
@@ -81,6 +88,7 @@ build.benchmarkSVs_alnsTrack <- function(track, reference, coord, layout){
             }
         }    
         alns <- req(getBamRangeData(sortedBam, coord))
+        req(nrow(alns) > 0)
         benchmarkSVs_alnsTrackBuffer$cigarOps <<- list()
         alns <- do.call(rbind, lapply(1:nrow(alns), function(i) parseAln(alns[i], i)))
         alns
@@ -90,14 +98,8 @@ build.benchmarkSVs_alnsTrack <- function(track, reference, coord, layout){
         dataFn = dataFn, 
         trackBuffer = NULL,
         scoreLabel = "Alignments",
-        inchesPerRow = track$settings$get("Alignments", "Inches_Per_Row"),
+        inchesPerRow = Inches_Per_Row,
         overplotSpansFn = function(d){
-            lwd <- track$settings$get("Spans", "Span_Line_Width")
-            Mark_Width_Percent <- track$settings$get("Alignments", "Mark_Width_Percent")
-            Clip_Threshold <- track$settings$get("Alignments", "Clip_Threshold")
-            Indel_Threshold <- track$settings$get("Alignments", "Indel_Threshold")
-            markWidth <- coord$width * Mark_Width_Percent / 100
-            halfMarkWidth <- markWidth / 2
             x <- d[, {
                 cigarOps <- benchmarkSVs_alnsTrackBuffer$cigarOps[[aln_i]]
                 n_ref_bases <- cigarOps[, ifelse(op %in% c("M", "D"), n, 0)]
@@ -112,40 +114,42 @@ build.benchmarkSVs_alnsTrack <- function(track, reference, coord, layout){
                     n  = cigarOps$n
                 )
             }, by = .(aln_i)]
+
             dd <- x[op == "I" & n >= Indel_Threshold]
             segments(
-                x0 = dd$x1 - halfMarkWidth,
-                x1 = dd$x1 + halfMarkWidth,
+                x0 = dd$x1 - halfMarkWidth - 1, # insertions plot on the previous aligned base
+                x1 = dd$x1 + halfMarkWidth - 1,
                 y0 = dd$y,
                 y1 = dd$y,
-                lwd = lwd,
+                lwd = Span_Line_Width,
                 col = "purple"
             )
             dd <- x[op == "D" & n >= Indel_Threshold]
             segments(
-                x0 = dd$x1,
-                x1 = dd$x2,
+                x0 = dd$x1 - 0.5,
+                x1 = dd$x2 + 0.5,
                 y0 = dd$y,
                 y1 = dd$y,
-                lwd = lwd,
+                lwd = Span_Line_Width,
                 col = "blue"   
             )
+
             dd <- d[left_clip > Clip_Threshold]
             segments(
-                x0 = dd$x1,
-                x1 = dd$x1 + markWidth,
+                x0 = dd$x1 - 0.5,
+                x1 = dd$x1 - 0.5 + markWidth,
                 y0 = dd$y,
                 y1 = dd$y,
-                lwd = lwd,
+                lwd = Span_Line_Width,
                 col = "red2"
             )
             dd <- d[right_clip > Clip_Threshold]
             segments(
-                x0 = dd$x2 - markWidth,
-                x1 = dd$x2,
+                x0 = dd$x2 + 0.5 - markWidth,
+                x1 = dd$x2 + 0.5,
                 y0 = dd$y,
                 y1 = dd$y,
-                lwd = lwd,
+                lwd = Span_Line_Width,
                 col = "red2"
             )
             abline(v = benchmarkSVs_alnsTrackBuffer$reSites$sitePos1 - 0.5, col = "grey20", lwd = 1)

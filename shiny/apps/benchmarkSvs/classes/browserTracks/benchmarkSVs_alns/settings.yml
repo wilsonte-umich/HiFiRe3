@@ -8,6 +8,12 @@ settings:
                 - HiFiRe3
                 - truthset
             selected: truthset
+        Max_Window_Width:
+            type: numericInput
+            min: 10000
+            max: 1000000
+            step: 10000
+            value: 2000000
         Inches_Per_Row:
             type: numericInput
             min: 0.01
