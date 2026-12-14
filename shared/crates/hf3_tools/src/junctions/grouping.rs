@@ -43,6 +43,8 @@ pub fn fuzzy_match_junctions(
 
     // group junctions by their first breakpoint node
     for node1_group in ordered_jxns.chunk_by_mut(|a, b| {
+        // Illumina_2x150,Aviti_2x150,Aviti_1x300,Ultima,ONT,PacBioMolecule,PacBioStrand
+        // GROUP_BREAKPOINT_DISTANCE,20,20,20,20,500,20,20
         (b.node_aln5_end3.abs() - a.node_aln5_end3.abs()).unsigned_abs() <= tool.group_breakpoint_distance
     }){
 
@@ -75,6 +77,8 @@ pub fn fuzzy_match_junctions(
 
             // group junctions by variant_chrom_len statistic
             for group_jxns in node2_group.chunk_by(|a, b| {
+                // Illumina_2x150,Aviti_2x150,Aviti_1x300,Ultima,ONT,PacBioMolecule,PacBioStrand
+                // GROUP_STEM_DISTANCE,5,5,5,5,100,5,5
                 variant_chrom_len(b, &tool.chroms) - variant_chrom_len(a, &tool.chroms) <= tool.group_stem_distance
             }){
                 commit_junction(group_jxns, &mut jxns_in, &mut jxns_out, tool, &mut ont_cache, &mut other_cache)?;
@@ -157,6 +161,8 @@ pub fn fuzzy_merge_junctions(
     for node1_group in jxns_in.chunk_by_mut(|a, b| {
         let node_a = SamRecord::pack_signed_node_index(a.chrom_index1_1, a.ref_pos1_1, a.strand_index0_1 == 1);
         let node_b = SamRecord::pack_signed_node_index(b.chrom_index1_1, b.ref_pos1_1, b.strand_index0_1 == 1);
+        // Illumina_2x150,Aviti_2x150,Aviti_1x300,Ultima,ONT,PacBioMolecule,PacBioStrand
+        // GROUP_BREAKPOINT_DISTANCE,20,20,20,20,500,20,20
         (node_b.abs() - node_a.abs()).unsigned_abs() <= tool.group_breakpoint_distance
     }){
 
@@ -193,6 +199,8 @@ pub fn fuzzy_merge_junctions(
 
             // group junctions by variant_chrom_len statistic
             for group_jxns in node2_group.chunk_by(|a, b| {
+                // Illumina_2x150,Aviti_2x150,Aviti_1x300,Ultima,ONT,PacBioMolecule,PacBioStrand
+                // GROUP_STEM_DISTANCE,5,5,5,5,100,5,5
                 variant_chrom_len_jxn(&b, &tool.chroms) - variant_chrom_len_jxn(&a, &tool.chroms) <= tool.group_stem_distance
             }){
 

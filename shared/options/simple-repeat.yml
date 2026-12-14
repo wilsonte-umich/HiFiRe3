@@ -1,0 +1,24 @@
+---
+# options that set parameters for suppression of SV breakpoints in simple repeats
+options:
+    suppress-simple-repeats: 
+        order: 1
+        short: null
+        type: boolean
+        required: false
+        default: false
+        description: "set this flag to ignore SV junctions with a breakpoint in a simple repeat"
+    min-simple-repeat-len: 
+        order: 2
+        short: null
+        type: integer
+        required: false
+        default: 100
+        description: "only consider simple repeats >= this many bp when matching SV breakpoints"
+    simple-repeat-padding: 
+        order: 3
+        short: null
+        type: integer
+        required: false
+        default: 5
+        description: "consider a breakpoint within this distance to a simple repeat as a match"

@@ -70,13 +70,16 @@ fn main() -> Result<(), Box<dyn Error>> {
         "analyze_svs" => tools::analyze_svs::main(),
 
         /*--------------------------------------------------------------
-        analyze SNVs
+        analyze/compress SNVs
         ------------------------------------------------------------- */
         // prepare reads for SNV analysis by splitting BAM to chrom-level files
         "split_bam_by_chrom_snv" => tools::split_bam_by_chrom_snv::main(),
 
         // analyze RE fragment haplotypes for clonal and subclonal variants
         "analyze_snvs" => tools::analyze_snvs::main(),
+
+        // aggressively merge SVs to suppress false singletons
+        "compress_svs" => tools::compress_svs::main(),
 
         /*--------------------------------------------------------------
         merge SVs
@@ -87,6 +90,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         /*--------------------------------------------------------------
         benchmark SVs
         ------------------------------------------------------------- */
+        // split alignments at large CIGAR indels into supplemental alignments
+        "split_alignments" => tools::split_alignments::stream(),
+
         // digest allelic consensus sequences to determine RE fragment sizes
         "digest_sv_alleles" => tools::digest_sv_alleles::main(),
         

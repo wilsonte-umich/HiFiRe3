@@ -6,6 +6,7 @@ runWorkflowStep 1 check_genome $MODULES_DIR/genome/check_genome.sh
 # set derivative environment variables and file paths
 export PIPELINE_SHARED_DIR=${PIPELINE_DIR}/shared
 source ${PIPELINE_SHARED_DIR}/workflow.sh
+source $MODULES_DIR/benchmark/set_compare_vars.sh
 
 # run SV benchmark comparison
 runWorkflowStep 2 compare_svs compare_svs.sh

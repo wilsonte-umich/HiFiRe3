@@ -3,34 +3,55 @@
 options:
     min-sv-len:
         order: 1
-        short: null
+        short: B
         type: integer
         required: false
         default: 100
         description: "only report SVs of at least this length (INV have special handling)"
-    match-distance:
+    min-n-observed:
         order: 2
         short: null
         type: integer
         required: false
-        default: 50
-        description: "junction breakpoints within this bp distance as grouped as one SV"
-    truthset-dir: 
+        default: 3
+        description: "only report SVs with this many supporting reads for at least one caller"
+    breakpoint-tolerance:
         order: 3
+        short: null
+        type: integer
+        required: false
+        default: 5000
+        description: "junction breakpoints within this bp distance are grouped together; scale to read length"
+    overlap-tolerance:
+        order: 4
+        short: null
+        type: integer
+        required: false
+        default: 5
+        description: "grouped SVs are considered overlapping if their ends are separated by at most this distance"
+    hf3-sample-dir: 
+        order: 5
+        short: null
+        type: string
+        required: true
+        default: null
+        description: "directory containing HiFiRe3 SV analysis files" 
+    truthset-dir: 
+        order: 6
         short: null
         type: string
         required: true
         default: null
         description: "directory containing truth-set VCFs with INFO/FRAGSIZES" 
     truthset-is-composite-genome:
-        order: 4
+        order: 7
         short: null
         type: boolean
         required: false
         default: false
         description: "truthset genome is a composite of >1 reference e.g., with cross-species spike-in"
     primary-genome-exclusions:
-        order: 5
+        order: 8
         short: null
         type: string
         required: true

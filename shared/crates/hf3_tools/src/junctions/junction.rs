@@ -2,7 +2,6 @@
 
 // dependencies
 use std::mem::take;
-use genomex::sam::junction::JunctionType;
 use rustc_hash::FxHashMap;
 use rust_htslib::bam::record::Record as BamRecord;
 use rayon::prelude::*;
@@ -291,7 +290,7 @@ pub struct FinalJunction {
     pub chrom_index1_2:  u8,  // node2
     pub ref_pos1_2:      u32,
     pub strand_index0_2:     u8,
-    pub offset:  i16,    // most frequent junction offset in a fuzzy-matched group
+    pub offset:  i16,    // most frequent junction offset in a fuzzy-matched group; allows up to 32_767 homology/insertion in long reads
     pub jxn_seq:     String, // most frequent junction bases among instances with the best junction offset
     /* ------------------------------------------- */
     // junction properties that derive deterministically from nodes
@@ -508,7 +507,7 @@ impl FinalJunction {
     /// Convert two or more merging FinalJunctions into a single output FinalJunction.
     pub fn from_merged_junctions(jxns: &[FinalJunction]) -> Self {
         let sample_bits = jxns.iter().fold(0_u32, |acc, jxn| acc | jxn.sample_bits); // previously bit-shifted by source
-        let best_jxn  = jxns.iter().max_by_key(|jxn| jxn.n_instances_dedup).unwrap();
+        let best_jxn = jxns.iter().max_by_key(|jxn| jxn.n_instances_dedup).unwrap();
         FinalJunction {
             /* ------------------------------------------- */
             chrom_index1_1:  best_jxn.chrom_index1_1,
@@ -629,14 +628,16 @@ impl FinalJunction {
     /// the same rows are just sorted differently.
     pub fn write_sorted(
         mut jxns: Vec<Self>,
-        tool: &JunctionAnalysisTool,
+        n_cpu: u32, 
+        final_jxns_file_1: &str,
+        final_jxns_file_2: &str,
     ){
         // print sorted by breakpoint 1
         jxns.par_sort_unstable_by(|a, b| 
                   (a.chrom_index1_1, a.ref_pos1_1, a.strand_index0_1)
             .cmp(&(b.chrom_index1_1, b.ref_pos1_1, b.strand_index0_1))
         );
-        let writer = OutputCsv::open(&tool.final_jxns_file_1, Some(tool.n_cpu));
+        let writer = OutputCsv::open(final_jxns_file_1, Some(n_cpu));
         writer.serialize_all(&jxns);
 
         // print sorted by breakpoint 2
@@ -644,7 +645,7 @@ impl FinalJunction {
                   (a.chrom_index1_2, a.ref_pos1_2, a.strand_index0_2)
             .cmp(&(b.chrom_index1_2, b.ref_pos1_2, b.strand_index0_2))
         );
-        let writer = OutputCsv::open(&tool.final_jxns_file_2, Some(tool.n_cpu));
+        let writer = OutputCsv::open(final_jxns_file_2, Some(n_cpu));
         writer.serialize_all(&jxns);
     }
 
@@ -699,7 +700,7 @@ impl FinalJunction {
         }
     }  
 
-    /// Convert strand indices to "+-", "-+", "++", "--".
+    /// Convert strand indices to "+-" (DEL), "-+" (DUP), "++" (INVF), "--" (INVR).
     pub fn get_strand_encoding(&self) -> String {
         let strand1 = match self.strand_index0_1 {
             0 => "+",
@@ -711,109 +712,4 @@ impl FinalJunction {
         };
         format!("{}{}", strand1, strand2)
     } 
-
-    /// Adjust previously extracted HiFiRe3 junction metadata to 
-    /// Sniffles-compatible VCF encoding. 
-    /// 
-    /// Resulting corrected positions and `sv_size` were empirically determined
-    /// to adjust most HiFiRe3 junctions to Sniffles VCF coordinates and are
-    /// consistent with the behavior of Sniffles in working from the last
-    /// retained, i.e., aligned, bases, which is broadly similar to HiFiRe3, 
-    /// except that HiFiRe3 performs complete junction characterization.
-    /// 
-    /// CuteSV POS, SVLEN and END encoding are NOT the same. See 
-    pub fn adjust_to_vcf(
-        &self,
-        chrom_1: &mut String,
-        pos1_1:  &mut u32,
-        chrom_2: &mut String,
-        pos1_2:  &mut u32,
-        strands: &mut String, // as +- (DEL), -+ (DUP), ++ (INVF), -- (INVR)
-    ) -> u32 {
-        // HiFiRe3 and VCF both sort same-chrom junctions by position
-        // but breakpoint assignments differ.       
-        let sv_size: u32;
-        match self.jxn_type {
-            // DEL (+-)
-            x if x == JunctionType::Deletion as u8 => {
-                // -----MMM-----
-                // -----MMM~~~~~~~MMM-----
-                // H      1       2
-                // S      1      2        H=HiFiRe3, S=Sniffles, empirically derived
-                // -----|-----
-                // -----~~~~~~~-----
-                // H   1       2
-                // S   1      2
-                *pos1_2 -= 1;
-                sv_size = *pos1_2 - *pos1_1; // thus does not count microhomology bases in the deletion
-            },
-            // DUP (-+)
-            x if x == JunctionType::Duplication as u8 => {
-                // -----MMM~~~~~~MMM~~~~~~MMM-----
-                // -----MMM~~~~~~MMM-----
-                // H    1          2
-                // S   1           2
-                // -----~~~~~~~|~~~~~~~-----
-                // -----~~~~~~~-----
-                // H    1     2
-                // S   1      2
-                *pos1_1 -= 1;
-                sv_size = *pos1_2 - *pos1_1;
-            },
-            // INV-F (++)
-            x if x == JunctionType::Inversion as u8 && self.strand_index0_1 == 0 => {
-                // -----MMM7654321
-                // -----MMM1234567mmm-----
-                // H      1         2
-                // S      1         2     
-                // -----7654321
-                // -----1234567-----
-                // H   1      2
-                // S   1      2
-                sv_size = *pos1_2 - *pos1_1;
-            },
-            // INV-R (--)
-            x if x == JunctionType::Inversion as u8 && self.strand_index0_1 == 1 => {
-                //         7654321MMM-----
-                // -----mmm1234567MMM-----
-                // H    1         2
-                // V   1         2
-                //      7654321-----
-                // -----1234567-----
-                // H    1      2
-                // V   1      2
-                *pos1_2 += 1;
-                sv_size = *pos1_2 - *pos1_1;
-            },
-            // TRANS - orient junctions using lexical-sorted chroms
-            _ => {
-                // TODO: adjust positions for microhomologies
-                if chrom_1 > chrom_2 {
-                    (*chrom_1, *pos1_1, *chrom_2, *pos1_2) = 
-                    (chrom_2.clone(), pos1_2.clone(), chrom_1.clone(), pos1_1.clone());
-                    *strands = match strands.as_str() {
-                        "-+" => "+-".to_string(),
-                        "+-" => "-+".to_string(),
-                        _ => strands.clone() // INV types do not invert, they are the same regardless of node order
-                    }
-                }
-                sv_size = 999_999_999;
-            },
-        } 
-        sv_size
-    }
-
-    /// Adjust previously extracted HiFiRe3 junction metadata to CuteSV-compatible 
-    /// VCF encoding. This is necessary for fuzzy matching of DEL events where
-    /// HiFiRe3 and Sniffles2 `pos1_2` differ significantly from CuteSV.
-    pub fn adjust_pos1_2_to_cutesv (
-        &self,
-        pos1_2: u32,
-    ) -> u32 {  
-        if self.jxn_type == JunctionType::Deletion as u8 {
-            (pos1_2 as i32 - self.offset as i32) as u32
-        } else {
-            pos1_2
-        }
-    }
 }

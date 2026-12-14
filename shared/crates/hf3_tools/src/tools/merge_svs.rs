@@ -148,7 +148,12 @@ pub fn main() -> Result<(), Box<dyn Error>> {
 
     // write final junctions files in two sort orders
     w.log.print("sorting and writing final junctions");
-    FinalJunction::write_sorted(final_jxns, &tool);
+    FinalJunction::write_sorted(
+        final_jxns, 
+        tool.n_cpu, 
+        &tool.final_jxns_file_1, 
+        &tool.final_jxns_file_2
+    );
 
     // print counts
     w.ctrs.print_grouped(&[

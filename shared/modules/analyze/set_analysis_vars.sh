@@ -32,3 +32,11 @@ export SNV_VARIANTS_BGZ=${DATA_GENOME_PREFIX}.snv_indel.variants.min_passes_${MI
 export SNV_VARIANT_READS_BGZ=${DATA_GENOME_PREFIX}.snv_indel.variant_reads.min_passes_${MIN_N_PASSES}.txt.bgz
 export SNV_FRAGMENTS_ON_REFERENCE_BGZ=${DATA_GENOME_PREFIX}.fragments.on_reference.min_passes_${MIN_N_PASSES}.bed.bgz
 export SNV_FRAGMENTS_ON_HAPLOTYPE_BGZ=${DATA_GENOME_PREFIX}.fragments.on_haplotype.min_passes_${MIN_N_PASSES}.bed.bgz
+
+# compression identifiers
+export COMPRESSION_IDENTIFIER=${DATA_NAME}.compress
+export COMPRESSION_PREFIX=${TASK_DIR}/${COMPRESSION_IDENTIFIER}
+
+# SV compression output
+export SV_COMPRESSED_JUNCTIONS_FILE_1=${COMPRESSION_PREFIX}.final_junctions_1.txt.bgz # sorted and indexed on node1
+export SV_COMPRESSED_JUNCTIONS_FILE_2=${COMPRESSION_PREFIX}.final_junctions_2.txt.bgz # redundant with SV_COMPRESSED_JUNCTIONS_FILE_1, sorted and indexed on node2

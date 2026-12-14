@@ -1,7 +1,6 @@
 //! SV/junction matching during benchmarking.
 
 // imports
-// use std::error::Error;
 use std::str::from_utf8_unchecked;
 use serde::Serialize;
 use rust_htslib::bcf;
@@ -118,6 +117,162 @@ impl SvType {
     }
 }
 
+/// Structure with the range of positions over which a caller might place the
+/// breakpoint nodes of a given junction.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+pub struct BreakpointNodes {
+    pub min_aln5_end3: i32,
+    pub max_aln5_end3: i32,
+    pub min_aln3_end5: i32,
+    pub max_aln3_end5: i32,
+}
+
+/// Enum for tracking the relative disposition of two alignments flanking a junction.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+pub enum AligmmentOrientation {
+    Colinear,
+    InversionF,
+    InversionR,
+    TranslocationFF,
+    TranslocationFR,
+    TranslocationRF,
+    TranslocationRR,
+}
+impl AligmmentOrientation {
+    pub fn is_translocation(&self) -> bool {
+        match self {
+            AligmmentOrientation::TranslocationFF | 
+            AligmmentOrientation::TranslocationFR | 
+            AligmmentOrientation::TranslocationRF | 
+            AligmmentOrientation::TranslocationRR => true,
+            _ => false
+        }
+    }
+    pub fn from_type_and_strands(
+        sv_type: &SvType, 
+        strands: &str,
+        pos1_1: u32, // leftmost  node position in concatenated genome
+        pos1_2: u32, // rightmost node position in concatenated genome
+        match_offset: i32, // either a jxn_offset or a ref_offset as determined by the caller
+                           // jxn_offset is negative for a microhomology
+    ) -> (AligmmentOrientation, BreakpointNodes) {
+        let pos1_1 = pos1_1 as i32;
+        let pos1_2 = pos1_2 as i32;
+        match sv_type {
+            SvType::Trans =>  {
+                match strands.as_ref() {
+                    "++" => (
+                        AligmmentOrientation::TranslocationFF, 
+                        BreakpointNodes {
+                            min_aln5_end3: pos1_1,
+                            max_aln5_end3: pos1_1,
+                            min_aln3_end5: pos1_2,
+                            max_aln3_end5: pos1_2,
+                        }
+                    ),
+                    "+-" => (
+                        AligmmentOrientation::TranslocationFR, 
+                        BreakpointNodes {
+                            min_aln5_end3: pos1_1,
+                            max_aln5_end3: pos1_1,
+                            min_aln3_end5: pos1_2,
+                            max_aln3_end5: pos1_2,
+                        }
+                    ),
+                    "-+" => (
+                        AligmmentOrientation::TranslocationRF, 
+                        BreakpointNodes {
+                            min_aln5_end3: pos1_1,
+                            max_aln5_end3: pos1_1,
+                            min_aln3_end5: pos1_2,
+                            max_aln3_end5: pos1_2,
+                        }
+                    ),
+                    _    => (
+                        AligmmentOrientation::TranslocationRR, 
+                        BreakpointNodes {
+                            min_aln5_end3: pos1_1,
+                            max_aln5_end3: pos1_1,
+                            min_aln3_end5: pos1_2,
+                            max_aln3_end5: pos1_2,
+                        }
+                    ),
+                }
+            },
+            SvType::Inv => {
+                match strands.as_ref() {
+                    "++" => (
+                        AligmmentOrientation::InversionF, 
+                        BreakpointNodes {
+                            min_aln5_end3: pos1_1,
+                            max_aln5_end3: pos1_1,
+                            min_aln3_end5: pos1_2,
+                            max_aln3_end5: pos1_2,
+                        }
+                    ),
+                    _    => (
+                        AligmmentOrientation::InversionR, 
+                        BreakpointNodes {
+                            min_aln5_end3: pos1_1,
+                            max_aln5_end3: pos1_1,
+                            min_aln3_end5: pos1_2,
+                            max_aln3_end5: pos1_2,
+                        }
+                    ),
+                }
+            },
+            // DUP always from supplementary alignments (all, but with similar node encoding)
+            // qry -----MMM~~~~~~~MMM~~~~~~~MMM-----
+            // ref -----MMM~~~~~~~MMM-----
+            //          *           *     
+            // special case: target site duplication (HiFiRe3 only; called INS in VCF)
+            // qry -----MMM~~~~~~~MMM-----
+            // ref -----MMM-----
+            //         I
+            //          H H
+            SvType::Dup => (
+                AligmmentOrientation::Colinear, 
+                BreakpointNodes { // inverts the node order
+                    min_aln5_end3: pos1_2 + match_offset, // offset is negative for a microhomology
+                    max_aln5_end3: pos1_2,
+                    min_aln3_end5: pos1_1 - 1,
+                    max_aln3_end5: pos1_1,
+                }
+            ),
+            // DEL either a CIGAR D operation (Sniffles or CuteSv)
+            // or from supplementary alignments (all, but with different node encoding)
+            // qry -----MMM-----
+            // ref -----MMM~~~~~~~MMM-----
+            //         D         D
+            //            S      S
+            //            C          C
+            //            H       H 
+            SvType::Del => ( 
+                AligmmentOrientation::Colinear, 
+                BreakpointNodes {
+                    min_aln5_end3: pos1_1 + match_offset, // offset is negative for a microhomology
+                    max_aln5_end3: pos1_1,
+                    min_aln3_end5: pos1_2 - 1,
+                    max_aln3_end5: pos1_2 - match_offset,
+                }
+            ),
+            // INS always a VCF CIGAR I operation; Sniffles or CuteSv, not HiFiRe3
+            // qry -----MMM~~~~~~~MMM-----
+            // ref -----MMM-----
+            //         I
+            SvType::Ins => ( 
+                AligmmentOrientation::Colinear, 
+                BreakpointNodes {
+                    min_aln5_end3: pos1_1,
+                    max_aln5_end3: pos1_1 + 1,
+                    min_aln3_end5: pos1_2, // microhomology_len not provided
+                    max_aln3_end5: pos1_2 + 1,
+                }
+            ), 
+        }
+    }
+}
+
 // -----------------------------------------------------------------------------
 // SV junction calls
 // -----------------------------------------------------------------------------
@@ -125,6 +280,10 @@ impl SvType {
 #[derive(Serialize)]
 pub struct JunctionCall {
     pub jxn_id:  u32,
+
+    pub aln_ori: AligmmentOrientation,
+    #[serde(skip)]
+    pub _nodes: BreakpointNodes,
 
     pub sv_type: SvType,
     pub strands: String,
@@ -134,15 +293,17 @@ pub struct JunctionCall {
     pub chrom_1: String,
     pub pos1_1:  u32,
     pub chrom_2: String,
-    pub pos1_2:  u32, // VCF as is, HiFiRe3 adjusted to Sniffles 
-    pub pos1_2_csv:  u32, // HiFiRe3 adjusted to CuteSV
+    pub pos1_2:  u32,
 
-    pub sv_size:     u32,
-    pub frag_size:   u32,
-    pub stem_length: u32,
+    pub frag_size:    u32,
+    pub stem_length:  u32,
 
-    pub offset:  i16,
-    pub jxn_seq: String,
+    pub is_simple_repeat: bool,
+
+    pub ref_offset: i32,
+    pub jxn_offset: i32,
+    pub sv_size:    i32,
+    pub jxn_seq:    String,
 
     pub n_observed: u16,
     pub mapq: u8,
@@ -171,6 +332,10 @@ pub enum AlgorithmOutcomes{
 pub struct JunctionCallCollapsed {
     pub jxn_id:  u32,
 
+    pub aln_ori: AligmmentOrientation,
+    // #[serde(skip)]
+    // pub nodes: BreakpointNodes,
+
     pub sv_type: SvType,
     pub strands: String,
 
@@ -184,16 +349,18 @@ pub struct JunctionCallCollapsed {
     pub pos1_1:  u32,
     pub chrom_2: String,
     pub pos1_2:  u32, // VCF as is, HiFiRe3 adjusted to Sniffles 
-    pub pos1_2_csv:  u32, // HiFiRe3 adjusted to CuteSV
 
-    pub sv_size:       u32,
     pub frag_size_hf3: u32,
     pub frag_size_vcf: u32,
 
-    pub offset:  i16,
-    pub jxn_seq: String,
+    pub is_simple_repeat: bool,
 
-    pub mapq: u8,
+    pub ref_offset: i32,
+    pub jxn_offset: i32,
+    pub sv_size:    i32,
+    pub jxn_seq:    String,
+
+    pub min_mapq: u8,
     pub divergence: f32,
 
     pub jxn_fail: u8,
@@ -207,7 +374,7 @@ pub struct JunctionCallCollapsed {
 }
 
 // -----------------------------------------------------------------------------
-//sorted QNAME lists
+// sorted QNAME lists
 // -----------------------------------------------------------------------------
 /// Assemble a sorted qnames concatenation from a comma-delimited String (HF3).
 pub fn get_sorted_qnames_str(qnames: &str) -> String {

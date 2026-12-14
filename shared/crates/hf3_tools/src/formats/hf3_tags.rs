@@ -26,13 +26,15 @@ pub const STRAND_DIFFERENCE_TYPES: &str = "dt:i:";   // bit-encoded flag of the 
 pub const STRAND_DIFFERENCES: &str      = "dd:Z:";   // cs-like encoding of strand differences, includes reference-resolved heteroduplex (+, -, >, <)
 pub const SUBSTITUTION_KINETICS: &str   = "sk:B:S,"; // kinetics values surrounding base substitution differences
 
-// Alignment, added by fastp, minimap2, or the Ultima Aligner
+// Alignment, added by fastp, minimap2, CIGAR splitter, or the Ultima Aligner
 pub const FASTP_MERGE: &str             = "fm:Z:";   // serialized encoding of read1,read2 retained bases; only on merged read pairs
 pub const ALN_SCORE: &str               = "AS:i:";   // minimap2 tags 
 pub const DIVERGENCE: &str              = "de:f:";
 pub const DIFFERENCE_STRING: &str       = "cs:Z:";   // only retained when needed for variant calling; dropped on perfect reference matches
+pub const SUPPLEMENTARY_ALNS: &str      = "SA:Z:";   // typical BAM SA tag within information about other alns in the read
 
 // AlignmentAnalysis, added by hf3_tools analyze_alignments
+pub const IS_DISTAL_SPLIT_ALN: &str     = "ds:A:";   // flag that this 3' distal alignment was created by splitting a large proximal CIGAR string indel
 pub const PAIRED_OUTER_NODE: &str       = "po:Z:";   // signed 64-bit encoding of the paired read 5' outer node; only on unmerged read pairs
 pub const TARGET_MATCH: &str            = "tm:i:";   // bit-encoded target region metadata as region_i1 << 3 | paired_state; only on targeted libraries
 pub const READ_IS_OFF_TARGET: &str      = "to:A:";   // flag indicating that the read is considered to be off-target; on-target/untargeted if absent
@@ -44,6 +46,7 @@ pub const JXN_FAILURE_FLAG_INIT: &str   = "ji:i:";   // bit-encoded flag based o
 // InsertAnalysis, added by hf3_tools analyze_inserts
 pub const READ_FAILURE_FLAG: &str       = "rf:i:";   // bit-encoded flag why a read was rejected (unmapped, off-target, excessive outer clip, no outer site); zero/passed if absent
 pub const JXN_FAILURE_FLAG: &str        = "jf:i:";   // bit-encoded flag based on all junction filters; zero/passed if absent
+// pub const IS_SIMPLE_REPEAT: &str        = "sr:A:";   // flag added to indicate that JUNCTION has at least one breakpoint node in a simple repeat; false if absent
 pub const IS_END_TO_END: &str           = "ee:i:";   // bit-encoded flag 000000IR whether the parent read (R) and insert (I) is end-to-end; on all on-target reads
 pub const OUTER_NODES: &str             = "on:Z:";   // paired signed 64-bit encoding of 5',3' outer nodes; on all on-target reads
 pub const CLOSEST_SITES: &str           = "sc:B:i,"; // distances to closest 5',3',projected sites, each as signed-index1,site_pos1,signed-dist; only if matching sites
@@ -98,6 +101,8 @@ impl StageTags {
                 ALN_SCORE,
                 DIVERGENCE,
                 DIFFERENCE_STRING,
+                SUPPLEMENTARY_ALNS,
+                IS_DISTAL_SPLIT_ALN, // happens before analyze_alignments:process_read() 
             ],
             Self::AlignmentAnalysis => vec![
                 PAIRED_OUTER_NODE,
@@ -111,6 +116,7 @@ impl StageTags {
             Self::InsertAnalysis => vec![
                 READ_FAILURE_FLAG,
                 JXN_FAILURE_FLAG,
+                // IS_SIMPLE_REPEAT,
                 IS_END_TO_END,
                 OUTER_NODES,
                 CLOSEST_SITES,

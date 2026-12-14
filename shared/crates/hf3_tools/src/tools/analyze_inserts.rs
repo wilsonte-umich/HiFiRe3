@@ -285,10 +285,10 @@ fn record_parser(
             } else {
                 alns[i].get_clip_left()
             };
-            if clip5 > tool.clip_tolerance {
-                return failed_read(alns, tx_outcome, FAIL_CLIP_TOLERANCE, ReadFailureFlag::ClipTolerance as u8);
-            }
             if tool.expecting_endpoint_re_sites {
+                if clip5 > tool.clip_tolerance {
+                    return failed_read(alns, tx_outcome, FAIL_CLIP_TOLERANCE, ReadFailureFlag::ClipTolerance as u8);
+                }
                 let dist5 = if is_reverse {
                     site5.distance + clip5 as i32
                 } else {
@@ -315,18 +315,18 @@ fn record_parser(
             } else {
                 site3.distance + clip3 as i32
             };
-            if is_end_to_end_read {
-                if clip3 > tool.clip_tolerance {
-                    return failed_read(alns, tx_outcome, FAIL_CLIP_TOLERANCE, ReadFailureFlag::ClipTolerance as u8);
+            if tool.expecting_endpoint_re_sites{
+                if is_end_to_end_read {
+                    if clip3 > tool.clip_tolerance {
+                        return failed_read(alns, tx_outcome, FAIL_CLIP_TOLERANCE, ReadFailureFlag::ClipTolerance as u8);
+                    }
+                    if dist3.abs() as u32 > tool.accept_endpoint_distance {
+                        return failed_read(alns, tx_outcome, FAIL_SITE_DISTANCE, ReadFailureFlag::SiteDistance as u8);
+                    }
+                // promote incomplete sequences to end-to-end status if they got to the fragment end
+                } else if !is_unmerged_pair && dist3.abs() as u32 <= tool.accept_endpoint_distance {
+                    is_end_to_end_read = true;
                 }
-                if tool.expecting_endpoint_re_sites && dist3.abs() as u32 > tool.accept_endpoint_distance {
-                    return failed_read(alns, tx_outcome, FAIL_SITE_DISTANCE, ReadFailureFlag::SiteDistance as u8);
-                }
-            // promote incomplete sequences to end-to-end status if they got to the fragment end
-            } else if tool.expecting_endpoint_re_sites && 
-                      !is_unmerged_pair && 
-                      dist3.abs() as u32 <= tool.accept_endpoint_distance {
-                is_end_to_end_read = true;
             }
         }
         aln_sites.push(SiteMatches{site5, site3, proj3: SiteMatch::new()});

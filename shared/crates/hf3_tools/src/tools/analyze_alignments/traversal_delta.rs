@@ -36,6 +36,7 @@ use genomex::sam::{SamRecord, flag};
 pub_key_constants!{
     // from environment variables
     MIN_TRAVERSAL_DELTA
+    MIN_SV_LEN
 }
 
 /// Traversal structure for assessing low quality internal spans
@@ -45,11 +46,21 @@ pub struct Traversal {
 }
 impl Traversal {
 
-    /// Initialize traversal delta checks.
+    /// Initialize traversal delta checks. The value of `min_traversal_delta` 
+    /// used during traversal delta checks is set to the smaller of environment 
+    /// variables MIN_TRAVERSAL_DELTA and MIN_SV_LEN, unless MIN_SV_LEN is 0 in 
+    /// which case MIN_TRAVERSAL_DELTA is used as is.
     pub fn new(w: &mut Workflow) -> Traversal {
         w.cfg.set_u32_env(&[MIN_TRAVERSAL_DELTA]);
+        w.cfg.set_u32_env(&[MIN_SV_LEN]);
+        let min_traversal_delta = *w.cfg.get_u32(MIN_TRAVERSAL_DELTA);
+        let min_sv_len = *w.cfg.get_u32(MIN_SV_LEN);
         Traversal {
-            min_traversal_delta: *w.cfg.get_u32(MIN_TRAVERSAL_DELTA),
+            min_traversal_delta: if min_sv_len == 0 {
+                min_traversal_delta
+            } else {
+                min_traversal_delta.min(min_sv_len)
+            },
         }
     }
 
@@ -70,9 +81,13 @@ impl Traversal {
         let ref_pos1_aln3_end5 = if is_reverse3 { aln3.get_end1() } else { aln3.pos1 }; 
         let qry_pos1_aln5_end3 = aln5.get_query_end1(aln5.seq.len() as u32);
         let qry_pos1_aln3_end5 = aln3.get_query_start0() + 1;
-        let ref_traversal = if is_reverse5 { ref_pos1_aln5_end3 - ref_pos1_aln3_end5 } 
-                                             else { ref_pos1_aln3_end5 - ref_pos1_aln5_end3 };
-        let qry_traversal = qry_pos1_aln3_end5 - qry_pos1_aln5_end3;
-        (ref_traversal).abs_diff(qry_traversal) < self.min_traversal_delta
+        let ref_traversal = if is_reverse5 { 
+            ref_pos1_aln5_end3 as i32 - ref_pos1_aln3_end5 as i32
+        } else {
+            ref_pos1_aln3_end5 as i32 - ref_pos1_aln5_end3 as i32
+        };
+        let qry_traversal = qry_pos1_aln3_end5 as i32 - qry_pos1_aln5_end3 as i32;
+        let traversal_delta = (ref_traversal - qry_traversal).unsigned_abs();
+        traversal_delta < self.min_traversal_delta
     }
 }

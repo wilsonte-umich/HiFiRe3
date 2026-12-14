@@ -1,0 +1,47 @@
+trackType:
+    - genome_spans
+settings:
+    Alignments:
+        Read_Source:
+            type:   selectInput
+            choices:
+                - HiFiRe3
+                - truthset
+            selected: truthset
+        Max_Window_Width:
+            type: numericInput
+            min: 10000
+            max: 1000000
+            step: 10000
+            value: 2000000
+        Inches_Per_Row:
+            type: numericInput
+            min: 0.01
+            max: 0.1
+            step: 0.001
+            value: 0.04
+        Mark_Width_Percent:
+            type: numericInput
+            min: 0.1
+            max: 10.0
+            step: 0.1
+            value: 0.5
+        Clip_Threshold:
+            type: numericInput
+            min: 1
+            max: 100
+            step: 1
+            value: 10
+        Indel_Threshold:
+            type: numericInput
+            min: 1
+            max: 100
+            step: 1
+            value: 3
+override:
+    Track:
+        Height: 0.5
+    Spans:
+        Plot_Spans_As: packed_spans
+        Stranded: false
+        Span_Line_Width: 3

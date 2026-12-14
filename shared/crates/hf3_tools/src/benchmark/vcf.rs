@@ -129,13 +129,13 @@ pub fn get_vcf_sv_type_str(jxn: &bcf::Record) -> String {
     unsafe{ from_utf8_unchecked(&sv_type).to_string() }
 }
 
-// /// Get INFO tag SVLEN as u32.
-// pub fn get_vcf_sv_len(jxn: &bcf::Record) -> Result<u32, Box<dyn Error>> {
-//     match jxn.info(b"SVLEN").integer()? {
-//         Some(x) => Ok(x[0].unsigned_abs()),
-//         None => Ok(999999) // missing value allowed when called by `digest_sv_alleles`
-//     }
-// }
+/// Get INFO tag SVLEN as u32.
+pub fn get_vcf_sv_len(jxn: &bcf::Record) -> Result<i32, Box<dyn Error>> {
+    match jxn.info(b"SVLEN").integer()? {
+        Some(x) => Ok(x[0].to_owned()),
+        None => Ok(999_999_999) // missing value allowed when called by `digest_sv_alleles`
+    }
+}
 
 /// Parse a proper INFO/STRAND (+-, -+, ++, --) even when not already present,
 /// returned as Vec<u8>.  
@@ -159,7 +159,7 @@ pub fn get_vcf_strand_bytes(
             let alt = unpack_bnd_alt(alt)?;
             alt.bnd_type.into_jxn_strands()
         },
-        _ => panic!("Unexpected VCF SVTYPEin `get_vcf_strand_bytes`."),
+        _ => panic!("Unexpected VCF SVTYPE in `get_vcf_strand_bytes`."),
     })
 }
 /// Parse a proper INFO/STRAND (+-, -+, ++, --) even when not already present,
@@ -172,15 +172,6 @@ pub fn get_vcf_strand_str(
 ) -> Result<String, Box<dyn Error>> {
     let strand = get_vcf_strand_bytes(jxn, source, sv_type_vcf, alt)?;
     unsafe{ Ok(from_utf8_unchecked(&strand).to_string()) }
-}
-
-/// Get the VCF SV size from chrom and pos, using 999_999_999 for translocations.
-pub fn get_vcf_sv_size(chrom_1: &str, pos1_1: u32, chrom_2: &str, pos1_2: u32) -> u32{
-    if chrom_1 == chrom_2 {
-        (pos1_2 as i32 - pos1_1 as i32).unsigned_abs()
-    } else {
-        999_999_999
-    }
 }
 
 /// Get RE fragment size added by digest_sv_alleles.
